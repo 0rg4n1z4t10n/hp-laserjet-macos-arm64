@@ -841,6 +841,10 @@ static void *bsdthread_main(void *p)
     pthread_cond_signal(&nt->c);
     pthread_mutex_unlock(&nt->m);       /* nt is gone after this */
     gil_lock();
+    /* the kernel puts the thread's port in its pthread_t before the thread runs;
+       _pthread_start checks it there */
+    if (pthread_reg.mts_offset)
+        *(uint32_t *)(uintptr_t)(self + pthread_reg.tsd_offset + pthread_reg.mts_offset) = ts->port;
     register_thread();
     new_engine();
     /* the kernel tells libpthread it set the thread's TSD base (we do, through GS);
@@ -864,7 +868,9 @@ static int64_t emu_bsdthread_create(const uint64_t *a)
     pthread_mutex_lock(&nt.m);
     while (!nt.ready) pthread_cond_wait(&nt.c, &nt.m);
     pthread_mutex_unlock(&nt.m);
-    if (pthread_reg.mts_offset) *(uint32_t *)(uintptr_t)(a[3] + pthread_reg.mts_offset) = nt.port;
+    /* (the offset counts from the TSD, like the kernel's) */
+    if (pthread_reg.mts_offset)
+        *(uint32_t *)(uintptr_t)(a[3] + pthread_reg.tsd_offset + pthread_reg.mts_offset) = nt.port;
     start_watchdog();
     return (int64_t)a[3];
 }
@@ -1602,22 +1608,45 @@ static void dump_state(const char *why)
     for (int i = 0; i < 17; i++)
         fprintf(stderr, "  %-3s %016llx%s", names[i], (unsigned long long)r[i], i % 4 == 0 ? "\n" : "");
     fputc('\n', stderr);
-    uint8_t code[16];
+    uint8_t code[16] = { 0 };
     if (uc_mem_read(uc, r[0], code, sizeof code) == UC_ERR_OK) {
         fprintf(stderr, "  code:");
         for (int i = 0; i < 16; i++) fprintf(stderr, " %02x", code[i]);
         fputc('\n', stderr);
     }
     /* a few return addresses, following rbp */
-    uint64_t bp = r[7];
+    uint64_t bp = r[7], first_ret = 0;
     fprintf(stderr, "  frames:");
     for (int i = 0; i < 12 && bp && bp % 8 == 0; i++) {
         uint64_t next, ret;
         if (uc_mem_read(uc, bp, &next, 8) || uc_mem_read(uc, bp + 8, &ret, 8)) break;
         fprintf(stderr, " %#llx", (unsigned long long)ret);
+        if (!first_ret) first_ret = ret;
         bp = next;
     }
     fputc('\n', stderr);
+    /* stopped on a deliberate trap (ud1/ud2): show the whole function the last frame called,
+       so the check that failed can be read from the log */
+    uint8_t call[5], fn[320];
+    if ((code[0] == 0x0f && (code[1] == 0xb9 || code[1] == 0x0b)) || (code[0] == 0x67 && code[1] == 0x0f)) {
+        if (first_ret && uc_mem_read(uc, first_ret - 5, call, 5) == UC_ERR_OK && call[0] == 0xe8) {
+            int32_t rel; memcpy(&rel, call + 1, 4);
+            uint64_t target = first_ret + (int64_t)rel;
+            if (uc_mem_read(uc, target, fn, sizeof fn) == UC_ERR_OK) {
+                fprintf(stderr, "  called function %#llx:", (unsigned long long)target);
+                for (size_t i = 0; i < sizeof fn; i++)
+                    fprintf(stderr, "%s%02x", i % 32 ? " " : "\n   ", fn[i]);
+                fputc('\n', stderr);
+            }
+        }
+        uint8_t before[96];
+        if (uc_mem_read(uc, r[0] - sizeof before, before, sizeof before) == UC_ERR_OK) {
+            fprintf(stderr, "  before rip:");
+            for (size_t i = 0; i < sizeof before; i++)
+                fprintf(stderr, "%s%02x", i % 32 ? " " : "\n   ", before[i]);
+            fputc('\n', stderr);
+        }
+    }
 }
 
 /* the run took too long: say where every thread is */
