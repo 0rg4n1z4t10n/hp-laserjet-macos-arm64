@@ -236,11 +236,11 @@ static bool may_replace(uint64_t start, uint64_t end)
  * atomic instructions stay atomic.
  */
 struct tstate {
-    uc_engine *uc;
-    bool running, preempt, exiting, worker;
-    struct range pending[256];
-    int npending;
-    uint64_t retry_addr;
+    uc_engine *uc_;
+    bool running_, preempt, exiting, worker;
+    struct range pending_[256];
+    int npending_;
+    uint64_t retry_addr_;
     uint64_t wq_self, wq_stack;             /* a pool thread's pthread and stack bottom */
     mach_port_t port;
     struct tstate *next;
@@ -248,7 +248,7 @@ struct tstate {
 static __thread struct tstate *ts;
 static struct tstate *all_threads;
 static int nthreads = 1;
-#define uc (ts->uc)
+#define uc (ts->uc_)
 /* Older Intel programs (not PIE, no rebase information) must sit at the address they were
    linked for, usually 0x100000000. An arm64 process can't map anything below its own page
    zero (4 GB, and we link ours at 8 GB), so the Intel program's copy lives elsewhere in our
@@ -268,24 +268,24 @@ static uint8_t *commpage;               /* host buffer behind the Intel commpage
  * while it runs we only note the range and ask it to stop; the run loop in
  * main() forgets the noted ranges and carries on.
  */
-#define running (ts->running)
-#define pending (ts->pending)
-#define npending (ts->npending)
+#define running (ts->running_)
+#define pending (ts->pending_)
+#define npending (ts->npending_)
 
 static void uc_forget_now(uint64_t start, uint64_t end);
 
 static void queue_forget(struct tstate *t, uint64_t start, uint64_t end)
 {
-    if (t->npending == 256) {            /* too many: forget everything noted, merged */
-        for (int i = 1; i < t->npending; i++) {
-            if (t->pending[i].start < t->pending[0].start) t->pending[0].start = t->pending[i].start;
-            if (t->pending[i].end > t->pending[0].end) t->pending[0].end = t->pending[i].end;
+    if (t->npending_ == 256) {            /* too many: forget everything noted, merged */
+        for (int i = 1; i < t->npending_; i++) {
+            if (t->pending_[i].start < t->pending_[0].start) t->pending_[0].start = t->pending_[i].start;
+            if (t->pending_[i].end > t->pending_[0].end) t->pending_[0].end = t->pending_[i].end;
         }
-        t->npending = 1;
+        t->npending_ = 1;
     }
-    t->pending[t->npending].start = start;
-    t->pending[t->npending].end = end;
-    t->npending++;
+    t->pending_[t->npending_].start = start;
+    t->pending_[t->npending_].end = end;
+    t->npending_++;
 }
 
 /* every thread's engine forgets; the others do it when they next hold the lock */
@@ -363,7 +363,7 @@ static bool map_on_fault(uint64_t addr, int access)
     return true;
 }
 
-#define retry_addr (ts->retry_addr)
+#define retry_addr (ts->retry_addr_)
 
 static bool hook_fault(uc_engine *u, uc_mem_type type, uint64_t addr, int size, int64_t value, void *user)
 {
@@ -589,7 +589,7 @@ static uint32_t hook_rdtsc(uc_engine *u, void *user);
 /* a Unicorn engine for the current thread, seeing the same memory as the others */
 static void new_engine(void)
 {
-    uc_err err = uc_open(UC_ARCH_X86, UC_MODE_64, &ts->uc);
+    uc_err err = uc_open(UC_ARCH_X86, UC_MODE_64, &ts->uc_);
     if (err) die("Unicorn: %s", uc_strerror(err));
     uc_ctl_set_cpu_model(uc, UC_CPU_X86_NEHALEM);
     /* Nehalem has no XSAVE, so Unicorn leaves SSE switched off; switch it on as macOS does */
@@ -605,7 +605,7 @@ static void new_engine(void)
     uc_hook_add(uc, &h1, UC_HOOK_INSN, (void *)hook_syscall, NULL, 1, 0, UC_X86_INS_SYSCALL);
     uc_hook_add(uc, &h2, UC_HOOK_INSN, (void *)hook_rdtsc, NULL, 1, 0, UC_X86_INS_RDTSC);
     uc_hook_add(uc, &h3, UC_HOOK_MEM_INVALID, (void *)hook_fault, NULL, 1, 0);
-    ts->retry_addr = 1;
+    ts->retry_addr_ = 1;
 }
 
 static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
@@ -628,7 +628,7 @@ static void gil_lock(void)
     gil_holder = ts;
     gil_since = now_ns();
     pthread_mutex_unlock(&gil_m);
-    if (ts->npending && ts->running) uc_emu_stop(ts->uc);   /* another thread changed memory */
+    if (ts->npending_ && ts->running_) uc_emu_stop(ts->uc_);   /* another thread changed memory */
 }
 
 static void gil_unlock(void)
@@ -649,7 +649,7 @@ static void *watchdog(void *arg)
         pthread_mutex_lock(&gil_m);
         if (gil_waiting && gil_holder && now_ns() - gil_since > 10000000 && !gil_holder->preempt) {
             gil_holder->preempt = true;
-            uc_emu_stop(gil_holder->uc);
+            uc_emu_stop(gil_holder->uc_);
         }
         pthread_mutex_unlock(&gil_m);
     }
