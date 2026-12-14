@@ -1,17 +1,21 @@
 diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
-index 3d0bebd..dfed83f 100644
+index 3d0bebd..6d37769 100644
 --- a/qemu/accel/tcg/cputlb.c
 +++ b/qemu/accel/tcg/cputlb.c
-@@ -1210,7 +1210,7 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
+@@ -1209,8 +1209,10 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
+     // - or doing snapshot
      // , then never clean the tlb
      if (!(!mr || (tlbe->addr_write != -1 && mr->priority < cpu->uc->snapshot_level)) &&
-             !(tlbe->addr_code != -1) &&
+-            !(tlbe->addr_code != -1) &&
 -            !uc_mem_hook_installed(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK))) {
++            /* hpv1-x86: every page is executable here (no guest paging), so ask whether
++               code was translated from it rather than whether it may hold code */
++            !uc_page_has_code(cpu->uc, ram_addr) &&
 +            !uc_mem_access_hook_installed(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK))) {
          tlb_set_dirty(cpu, mem_vaddr);
      }
  }
-@@ -2240,6 +2240,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+@@ -2240,6 +2242,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
              uc->invalid_error = UC_ERR_WRITE_UNMAPPED;
              // printf("***** Invalid memory write at " TARGET_FMT_lx "\n", addr);
              cpu_exit(uc->cpu);
@@ -19,7 +23,7 @@ index 3d0bebd..dfed83f 100644
              return;
          } else {
              uc->invalid_error = UC_ERR_OK;
-@@ -2259,6 +2260,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+@@ -2259,6 +2262,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
              if (mr == NULL) {
                  uc->invalid_error = UC_ERR_MAP;
                  cpu_exit(uc->cpu);
@@ -27,7 +31,7 @@ index 3d0bebd..dfed83f 100644
                  return;
              }
          }
-@@ -2305,6 +2307,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+@@ -2305,6 +2309,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
              uc->invalid_error = UC_ERR_WRITE_PROT;
              // printf("***** Invalid memory write (ro) at " TARGET_FMT_lx "\n", addr);
              cpu_exit(uc->cpu);
@@ -35,7 +39,7 @@ index 3d0bebd..dfed83f 100644
              return;
          }
      }
-@@ -2315,6 +2318,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+@@ -2315,6 +2320,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
              uc->invalid_addr = paddr;
              uc->invalid_error = UC_ERR_NOMEM;
              cpu_exit(uc->cpu);
@@ -44,7 +48,7 @@ index 3d0bebd..dfed83f 100644
          }
          /* refill tlb after CoW */
 diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
-index 71b6b2b..2e120fa 100644
+index 71b6b2b..7f48c24 100644
 --- a/qemu/accel/tcg/translate-all.c
 +++ b/qemu/accel/tcg/translate-all.c
 @@ -1839,7 +1839,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
@@ -56,6 +60,32 @@ index 71b6b2b..2e120fa 100644
          tlb_reset_dirty_by_vaddr(cpu, pc & TARGET_PAGE_MASK,
                                  (pc & ~TARGET_PAGE_MASK) + tb->size);
      }
+@@ -2016,6 +2016,13 @@ void tb_invalidate_phys_range(struct uc_struct *uc, ram_addr_t start, ram_addr_t
+  *
+  * Call with all @pages in the range [@start, @start + len[ locked.
+  */
++/* hpv1-x86: does any translated code come from this page? */
++bool uc_page_has_code(struct uc_struct *uc, tb_page_addr_t addr)
++{
++    PageDesc *p = page_find(uc, addr >> TARGET_PAGE_BITS);
++    return p && p->first_tb;
++}
++
+ void tb_invalidate_phys_page_fast(struct uc_struct *uc, struct page_collection *pages,
+                                   tb_page_addr_t start, int len,
+                                   uintptr_t retaddr)
+diff --git a/qemu/accel/tcg/translate-all.h b/qemu/accel/tcg/translate-all.h
+index 30ce55d..dbc9962 100644
+--- a/qemu/accel/tcg/translate-all.h
++++ b/qemu/accel/tcg/translate-all.h
+@@ -26,6 +26,7 @@
+ struct page_collection *page_collection_lock(struct uc_struct *uc, tb_page_addr_t start,
+                                              tb_page_addr_t end);
+ void page_collection_unlock(struct page_collection *set);
++bool uc_page_has_code(struct uc_struct *uc, tb_page_addr_t addr);
+ void tb_invalidate_phys_page_fast(struct uc_struct *uc, struct page_collection *pages,
+                                   tb_page_addr_t start, int len,
+                                   uintptr_t retaddr);
 diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
 index 68c6567..49ffc67 100644
 --- a/qemu/include/exec/exec-all.h
