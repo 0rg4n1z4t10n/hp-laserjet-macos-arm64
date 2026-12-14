@@ -140,10 +140,26 @@ download: `sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware --from FILE`
 
 ### Wi-Fi setup (P1102w and the other P1100w models)
 
-`hpjbig-wifi` sets up the P1102w's Wi-Fi (and that of the P1104w, P1106w,
-P1107w, P1108w, P1109w, M1217nfw and M1218nfs, which HP set up the same way) from the Mac over the USB cable,
-like HP's old setup tools did. Connect the printer with USB, then in
-Terminal:
+The driver sets up the P1102w's Wi-Fi (and that of the P1104w, P1106w,
+P1107w, P1108w, P1109w, M1217nfw and M1218nfs, which HP set up the same
+way) from the Mac over the USB cable, like HP's old setup tools did.
+
+**In a window:** connect the printer with USB, then open **hpjbig Printer
+Utility**. For a printer added with this driver, it's in System Settings >
+Printers & Scanners > the printer > **Options & Supplies** > **Utility** >
+**Open Printer Utility**, where HP's utility used to be. It's also in
+`/Library/Printers/hpjbig/`. Press **Look for Networks**, pick yours, press
+**Join** and type the password. When the printer has joined, the window
+shows its address. A printer added before this version of the driver
+doesn't show the Utility tab; delete it in Printers & Scanners and add it
+again.
+
+It opens from the printer's options rather than as a page of System
+Settings because that is where macOS offers a printer's own utility, and
+the framework third-party System Settings panes use (PreferencePanes) is
+deprecated by Apple.
+
+**In Terminal:**
 
 ```
 /Library/Printers/hpjbig/bin/hpjbig-wifi scan                 # networks the printer can see
@@ -159,7 +175,8 @@ It talks to the printer's settings service (HP's "LEDM", HTTP and XML) on a
 vendor-specific USB interface, with the requests HPLIP uses on Linux. If the
 printer is already on a network, `--host ADDRESS` uses its web server
 instead of USB. `hpjbig-wifi list` shows the HP printers on USB and their
-interfaces, which helps if something doesn't work.
+interfaces, and `hpjbig-wifi list --all` every USB device, which helps if
+something doesn't work.
 
 ## Printer options
 
@@ -171,6 +188,23 @@ paper source, print density 1–5, EconoMode (toner saving) and halftoning:
   come out as light as they did with HP's software;
 - **Smooth**: error diffusion, which gives finer, somewhat darker grays;
 - **Sharp**: a plain threshold, for text-only jobs.
+
+## Printer status and supply levels
+
+- **Out of paper, paper jam, door open:** while a job prints, the driver
+  reads the status the printer sends back (as HP's driver did) and macOS
+  shows it on the job, for example "Out of paper". The job carries on by
+  itself once you load paper. The driver waits for the printer to say the
+  job is done, so a problem on the last page shows up too.
+- **Toner level:** for the P1100, P1560 and P1600 series and the
+  M1130/M1210 MFPs, Printers & Scanners > the printer > Options & Supplies >
+  Supply Levels shows the toner left, read from the printer the way HP's
+  driver did. Many third-party cartridges don't report a level; macOS then
+  shows it as unknown. To see what the printer says, run
+  `/Library/Printers/hpjbig/filter/commandtohpjbig --report -v` with the
+  printer on USB. A printer added before this version needs to be deleted
+  and added again for this.
+- The P1005 family and the other models don't report supply levels yet.
 
 ## Remove
 
@@ -214,6 +248,9 @@ memory-safe. They live in `Sources/`:
   fetches it from Apple's package, where HP keeps it as
   `HP1005.acl`/`HP1006.acl` (a date, then the ARM image).
 - `hpjbig-wifi`: the Wi-Fi setup tool (IOKit USB, or TCP with `--host`).
+  Its two transports are in `Sources/HPJBIGWifi/`, shared with
+  `hpjbig Printer Utility` (`Sources/hpjbig-utility/`, SwiftUI), the same
+  setup in a window.
 - `HPJBIGCore`: the shared, pure Swift part (JBIG, ZjStream/XQX, paper
   sizes, dithering, firmware wrapping, the printer's web-service replies),
   with unit tests in `Tests/`.

@@ -69,11 +69,43 @@ if [ "$LIST" = 0 ] && [ "$FORCE" = 0 ]; then
     [ "$BACKGROUND" = 0 ] || log "$(date '+%Y-%m-%d %H:%M:%S') getting the printer firmware"
 fi
 
+# One copy at a time: the installer's background job may be downloading
+# while someone runs this by hand.  The background job leaves it to the
+# copy already running; a copy run by hand waits for it to finish.
+LOCK=""
+if [ "$LIST" = 0 ]; then
+    mkdir -p "$DEST"
+    waited=0
+    while ! mkdir "$DEST/.get-firmware.lock" 2>/dev/null; do
+        other=$(cat "$DEST/.get-firmware.lock/pid" 2>/dev/null || true)
+        if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
+            [ "$BACKGROUND" = 0 ] || exit 0
+            [ $waited = 1 ] || log "another copy (process $other) is getting the firmware; waiting for it"
+            waited=1
+            sleep 5
+        else
+            rm -rf "$DEST/.get-firmware.lock"     # left by a copy that stopped
+        fi
+    done
+    LOCK=$DEST/.get-firmware.lock
+    echo $$ > "$LOCK/pid"
+    if [ $waited = 1 ] && [ "$FORCE" = 0 ]; then
+        missing=0
+        for m in $WANT; do [ -s "$DEST/sihp$m.dl" ] || missing=1; done
+        if [ $missing = 0 ]; then
+            rm -rf "$LOCK"
+            log "firmware installed in $DEST"
+            exit 0
+        fi
+    fi
+fi
+
 WORK=$(mktemp -d /tmp/hpjbig-fw.XXXXXX)
 MNT=""
 cleanup() {
     if [ -n "$MNT" ]; then hdiutil detach -quiet "$MNT" 2>/dev/null || true; fi
     rm -rf "$WORK"
+    if [ -n "$LOCK" ]; then rm -rf "$LOCK"; fi
 }
 trap cleanup EXIT
 
@@ -176,7 +208,9 @@ for m in $WANT; do
         status=1
         continue
     fi
-    install -m 0644 "$WORK/sihp$m.dl" "$DEST/sihp$m.dl"
+    # Into place in one step, so the firmware helper never sends half a file.
+    install -m 0644 "$WORK/sihp$m.dl" "$DEST/.sihp$m.dl.new"
+    mv -f "$DEST/.sihp$m.dl.new" "$DEST/sihp$m.dl"
     log "installed $DEST/sihp$m.dl ($(wc -c < "$DEST/sihp$m.dl" | tr -d ' ') bytes, from ${got#"$SRC_DIR"/})"
     if command -v shasum >/dev/null; then
         log "  sha256 $(shasum -a 256 "$DEST/sihp$m.dl" | cut -d' ' -f1)"

@@ -13,8 +13,18 @@
 import Darwin
 import Foundation
 import HPJBIGCore
+import HPJBIGWifi
 
 setvbuf(stdout, nil, _IOLBF, 0)
+
+func warn(_ s: String) {
+    FileHandle.standardError.write(Data("hpjbig-wifi: \(s)\n".utf8))
+}
+
+func die(_ s: String) -> Never {
+    warn(s)
+    exit(1)
+}
 
 func usage() -> Never {
     FileHandle.standardError.write(Data("""
@@ -216,7 +226,12 @@ guard let cmd = command else { usage() }
 if let s = security, !["wpa", "wep", "none"].contains(s.lowercased()) { usage() }
 if cmd == "list" { exit(cmdList(pid: pid, all: listAll)) }
 
-let transport: LEDMTransport = host.map { TCPTransport(spec: $0) } ?? USBTransport(pid: pid, verbose: verbose)
+let transport: LEDMTransport
+if let h = host {
+    transport = TCPTransport(spec: h)
+} else {
+    do { transport = try USBTransport(pid: pid, verbose: verbose) } catch { die("\(error)") }
+}
 let client = LEDMClient(transport: transport)
 client.verbose = verbose
 let rc: Int32

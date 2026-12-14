@@ -14,15 +14,26 @@ mkdir -p "$P/filter" "$P/bin" "$P/libexec" "$P/firmware" \
     "$B/pkg" dist
 
 S=$B/swift
-for t in rastertohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared; do
+for t in rastertohpjbig commandtohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared hpjbig-utility; do
     [ -x "$S/$t" ] || { echo "missing $S/$t: run make swift"; exit 1; }
 done
-install -m 0755 $S/rastertohpjbig "$P/filter/"
+install -m 0755 $S/rastertohpjbig $S/commandtohpjbig "$P/filter/"
 install -m 0755 $S/hpjbig-firmwared $S/arm2hpdl "$P/libexec/"
 install -m 0755 scripts/hpjbig-get-firmware packaging/hpjbig-uninstall $S/hpjbig-wifi "$P/bin/"
 install -m 0644 LICENSE "$P/LICENSE.txt"
 install -m 0644 README.md "$P/README.md"
 touch "$P/firmware/.keep"
+
+# The Wi-Fi setup app, opened from Printers & Scanners (*APPrinterUtilityPath).
+APP="$P/hpjbig Printer Utility.app"
+mkdir -p "$APP/Contents/MacOS"
+install -m 0755 $S/hpjbig-utility "$APP/Contents/MacOS/hpjbig Printer Utility"
+sed "s/@VERSION@/$VERSION/g" packaging/utility-Info.plist > "$APP/Contents/Info.plist"
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+plutil -lint "$APP/Contents/Info.plist"
+# Ad-hoc signature over the whole bundle (Apple silicon runs nothing unsigned).
+codesign --force --sign - --timestamp=none "$APP"
+codesign --verify --strict "$APP"
 install -m 0644 packaging/hpjbig.firmwared.plist packaging/hpjbig.get-firmware.plist "$STAGE/Library/LaunchDaemons/"
 
 python3 -I scripts/gen-ppds.py "$VERSION" "$B/ppd"
@@ -33,6 +44,12 @@ done
 
 # Keep the installer from changing ownership of the shared folders.
 pkgbuild --analyze --root "$STAGE" "$B/pkg/components.plist" >/dev/null
+# Install the app where the PPDs point, never over a "relocated" copy.
+i=0
+while plutil -extract "$i" xml1 -o /dev/null "$B/pkg/components.plist" 2>/dev/null; do
+    plutil -replace "$i.BundleIsRelocatable" -bool NO "$B/pkg/components.plist"
+    i=$((i + 1))
+done
 pkgbuild --root "$STAGE" --component-plist "$B/pkg/components.plist" \
     --identifier hpjbig.driver --version "$VERSION" \
     --scripts packaging/scripts --ownership recommended \

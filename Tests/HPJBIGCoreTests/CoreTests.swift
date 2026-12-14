@@ -72,3 +72,59 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(findPaper(name: nil, widthPt: 300, heightPt: 300).exact)
     }
 }
+
+final class StatusTests: XCTestCase {
+    func testPJLOutOfPaperAndBack() {
+        var split = PJLReplySplitter()
+        var tr = PJLStateTracker()
+        let paperOut = Array("@PJL USTATUS DEVICE\r\nCODE=41101\r\nDISPLAY=\"Load paper\"\r\nONLINE=FALSE\r\n\u{0c}".utf8)
+        // Arrives in two pieces.
+        XCTAssertEqual(split.feed(Array(paperOut[0..<10])), [])
+        let msgs = split.feed(Array(paperOut[10...]))
+        XCTAssertEqual(msgs.count, 1)
+        XCTAssertEqual(msgs[0].code, 41101)
+        XCTAssertEqual(msgs[0].display, "Load paper")
+        XCTAssertEqual(tr.handle(msgs[0]), ["STATE: +media-empty-error"])
+        XCTAssertTrue(tr.stopped)
+        let ready = split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=10023\r\nDISPLAY=\"Printing\"\r\nONLINE=TRUE\r\n\u{0c}".utf8))
+        XCTAssertEqual(tr.handle(ready[0]), ["STATE: -media-empty-error"])
+        XCTAssertFalse(tr.stopped)
+        let end = split.feed(Array("@PJL USTATUS JOB\r\nEND\r\nNAME=\"\"\r\nPAGES=1\r\n\u{0c}".utf8))
+        XCTAssertEqual(tr.handle(end[0]), [])
+        XCTAssertTrue(tr.jobEnded)
+        XCTAssertEqual(tr.clearAll(), [])
+    }
+
+    func testPJLJamAndClear() {
+        var tr = PJLStateTracker()
+        var split = PJLReplySplitter()
+        let m = split.feed(Array("garbage@PJL INFO STATUS\nCODE=42000\nONLINE=FALSE\n\u{0c}".utf8))
+        XCTAssertEqual(tr.handle(m[0]), ["STATE: +media-jam-error"])
+        XCTAssertEqual(tr.clearAll(), ["STATE: -media-jam-error"])
+        XCTAssertEqual(pjlCondition(10001), .ready)
+        XCTAssertEqual(pjlCondition(40021), .error("door-open"))
+        XCTAssertEqual(pjlCondition(10006), .warning("toner-low"))
+    }
+
+    func testSupplies() {
+        let xml = Array("""
+        <?xml version="1.0"?><ccdyn:ConsumableConfigDyn xmlns:ccdyn="x" xmlns:dd="y">
+        <ccdyn:ConsumableInfo><dd:ConsumableLabelCode>K</dd:ConsumableLabelCode>
+        <dd:ConsumablePercentageLevelRemaining>63</dd:ConsumablePercentageLevelRemaining>
+        <ccdyn:ConsumableLifeState><dd:ConsumableState>ok</dd:ConsumableState>
+        <dd:MeasuredQuantityState>positive</dd:MeasuredQuantityState></ccdyn:ConsumableLifeState>
+        <dd:ConsumableTypeEnum>toner</dd:ConsumableTypeEnum><dd:MarkerColor>Black</dd:MarkerColor>
+        <dd:ProductNumber>CE285A</dd:ProductNumber></ccdyn:ConsumableInfo></ccdyn:ConsumableConfigDyn>
+        """.utf8)
+        let s = parseSupplies(xml)
+        XCTAssertEqual(s.count, 1)
+        XCTAssertEqual(s[0].level, 63)
+        XCTAssertEqual(s[0].productNumber, "CE285A")
+        XCTAssertEqual(markerLines(s).first,
+                       "ATTR: marker-colors=#000000 marker-levels=63 marker-low-levels=10 marker-high-levels=100 marker-names=Black marker-types=toner")
+        // A level the printer can't measure is unknown, not empty.
+        var t = s[0]; t.level = 0; t.quantityState = "unknown"; t.state = "ok"
+        XCTAssertTrue(markerLines([t])[0].contains("marker-levels=-3"))
+        XCTAssertEqual(markerLines([]), [])
+    }
+}

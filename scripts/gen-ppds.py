@@ -126,6 +126,18 @@ MEDIA = [
 ]
 
 
+UTILITY = "/Library/Printers/hpjbig/hpjbig Printer Utility.app"
+COMMAND_FILTER = "/Library/Printers/hpjbig/filter/commandtohpjbig"
+
+def reports_levels(stem):
+    """The P1100/P1560/P1600 series and the M1130/M1210 MFPs, whose
+    settings interface lists the toner level (HP's PPDs used usbink)."""
+    return stem.startswith(("HP-LaserJet-Pro-P1", "HP-LaserJet-Pro-M1"))
+
+def has_wifi(stem, cmd):
+    """Models whose Wi-Fi the Printer Utility can set up over USB."""
+    return "HTTP" in cmd.split(",") or stem.endswith(("M1217nfw", "M1218nfs"))
+
 def ppd_text(stem, model, mdls, cmd, proto, firmware, version):
     lines = []
     a = lines.append
@@ -164,6 +176,15 @@ def ppd_text(stem, model, mdls, cmd, proto, firmware, version):
     if firmware:
         a('*hpjbigFirmware: "%s"' % firmware)
     a('*hpjbigHalftone: "%s"' % halftone_for(stem))
+    if reports_levels(stem):
+        # Supply levels, as HP's usbink reported them for these printers.
+        a('*cupsFilter: "application/vnd.cups-command 100 %s"' % COMMAND_FILTER)
+        a('*cupsCommands: "ReportLevels"')
+        a('*cupsMarkerName black/Black: ""')
+    if has_wifi(stem, cmd):
+        # Printers & Scanners > Options & Supplies > Utility opens this,
+        # the way it opened HP's utility for these printers.
+        a('*APPrinterUtilityPath: "%s"' % UTILITY)
     a('')
     a('*OpenUI *ColorModel/Color Mode: PickOne')
     a('*OrderDependency: 10 AnySetup *ColorModel')

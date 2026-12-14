@@ -1,0 +1,204 @@
+// What the printer says about itself, turned into CUPS printer-state-reasons
+// and marker (supply level) attributes, the way HP's macOS driver reported
+// them:
+//
+// - During a job HP's filters (rastertozjs, rasterToHPZJS) asked for PJL
+//   status (USTATUS DEVICE/JOB/PAGE), read the replies on the CUPS back
+//   channel and wrote "STATE: +media-empty-error", "+media-jam-error",
+//   "+toner-empty-error" and the like.  Our job header asks for the same
+//   status; `PJLStatusReader` reads it.
+// - For supply levels HP's usbink (P1100/P1560/P1600, M1130/M1210) fetched
+//   /DevMgmt/ConsumableConfigDyn.xml from the printer's settings interface
+//   and wrote "ATTR: marker-levels=...".  `parseSupplies` reads that page.
+//
+// The PJL code ranges follow HP's PJL Technical Reference, as HPLIP's
+// base/status.py maps them (copyright HP Development Company, L.P.;
+// GPL-2.0-or-later).
+//
+// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+
+import Foundation
+
+// MARK: PJL status
+
+/// One PJL reply ("@PJL USTATUS DEVICE", "@PJL INFO STATUS", ...).
+public struct PJLMessage: Equatable {
+    public var header: String               // "@PJL USTATUS DEVICE"
+    public var lines: [String]              // the lines after the header
+    public var fields: [String: String]     // KEY=VALUE lines, keys upper-cased, quotes removed
+
+    public var code: Int? { fields["CODE"].flatMap { Int($0) } }
+    public var display: String { fields["DISPLAY"] ?? "" }
+    /// "@PJL USTATUS JOB" with an END line.
+    public var isJobEnd: Bool { header.uppercased().hasSuffix("USTATUS JOB") && lines.contains { $0.uppercased() == "END" } }
+    public var isDeviceStatus: Bool {
+        let h = header.uppercased()
+        return h.hasSuffix("USTATUS DEVICE") || h.hasSuffix("INFO STATUS") || h.hasSuffix("USTATUS TIMED")
+    }
+}
+
+/// Splits the back channel's bytes into PJL replies; each ends with a form
+/// feed.  Bytes that are not PJL (a reply to something else) are skipped.
+public struct PJLReplySplitter {
+    var pending: [UInt8] = []
+    public init() {}
+
+    public mutating func feed(_ bytes: [UInt8]) -> [PJLMessage] {
+        pending += bytes
+        if pending.count > 65536 { pending.removeFirst(pending.count - 65536) }
+        var out: [PJLMessage] = []
+        while let ff = pending.firstIndex(of: 0x0c) {
+            let chunk = Array(pending[..<ff])
+            pending.removeFirst(ff + 1)
+            if let m = PJLReplySplitter.parse(chunk) { out.append(m) }
+        }
+        return out
+    }
+
+    static func parse(_ chunk: [UInt8]) -> PJLMessage? {
+        let text = String(decoding: chunk, as: UTF8.self)
+        guard let at = text.range(of: "@PJL") else { return nil }
+        let lines = text[at.lowerBound...]
+            .split(whereSeparator: { $0 == "\r" || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let header = lines.first else { return nil }
+        var fields: [String: String] = [:]
+        for l in lines.dropFirst() {
+            guard let eq = l.firstIndex(of: "=") else { continue }
+            let k = l[..<eq].trimmingCharacters(in: .whitespaces).uppercased()
+            var v = l[l.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            if v.count >= 2 && v.hasPrefix("\"") && v.hasSuffix("\"") { v = String(v.dropFirst().dropLast()) }
+            fields[k] = v
+        }
+        return PJLMessage(header: header, lines: Array(lines.dropFirst()), fields: fields)
+    }
+}
+
+/// What a PJL device status code means for CUPS.
+public enum PJLCondition: Equatable {
+    case ready                      // online, printing, warming up, ...
+    case warning(String)            // a printer-state-reason that doesn't stop the job
+    case error(String)              // a printer-state-reason that stops it until fixed
+    case other                      // something we don't map; shown as the printer's text
+}
+
+public func pjlCondition(_ code: Int) -> PJLCondition {
+    switch code {
+    case 10006, 10200, 10218, 40038: return .warning("toner-low")
+    case 10027: return .error("media-jam")
+    case 10000..<11000: return .ready
+    case 11000..<16000: return .ready       // background paper loading, tray and bin status
+    case 30000..<31000: return .ready       // conditions the printer continues from by itself
+    case 40021: return .error("door-open")
+    case 40000..<41000: return .other       // other operator intervention
+    case 41000..<42000: return .error("media-empty")   // "load paper" (41xyy: tray x, media yy)
+    case 42000..<43000, 44000..<45000: return .error("media-jam")
+    default: return .other
+    }
+}
+
+/// Follows the printer's state during a job and says which "STATE:" lines
+/// to write: the reasons it sets and clears are only the ones it set itself.
+public struct PJLStateTracker {
+    public private(set) var reasons: Set<String> = []     // full keywords, e.g. "media-empty-error"
+    public private(set) var jobEnded = false
+    public private(set) var stopped = false               // an error reason is set now
+    public init() {}
+
+    /// The stderr lines (without newline) for one reply.
+    public mutating func handle(_ m: PJLMessage) -> [String] {
+        if m.isJobEnd { jobEnded = true }
+        guard m.isDeviceStatus, let code = m.code else { return [] }
+        var want = reasons.filter { $0.hasSuffix("-warning") }   // warnings stay until "ready"
+        var lines: [String] = []
+        switch pjlCondition(code) {
+        case .ready:
+            want = []
+        case let .warning(r):
+            want = [r + "-warning"]
+        case let .error(r):
+            want.insert(r + "-error")
+        case .other:
+            want = reasons
+            if code >= 40000, !m.display.isEmpty { lines.append("INFO: Printer: \(m.display)") }
+        }
+        let gone = reasons.subtracting(want).sorted()
+        let new = want.subtracting(reasons).sorted()
+        if !gone.isEmpty { lines.append("STATE: -" + gone.joined(separator: ",")) }
+        if !new.isEmpty { lines.append("STATE: +" + new.joined(separator: ",")) }
+        reasons = want
+        stopped = reasons.contains { $0.hasSuffix("-error") }
+        return lines
+    }
+
+    /// Lines that clear everything this tracker set (at the end of a job).
+    public mutating func clearAll() -> [String] {
+        defer { reasons = []; stopped = false }
+        return reasons.isEmpty ? [] : ["STATE: -" + reasons.sorted().joined(separator: ",")]
+    }
+}
+
+// MARK: supply levels (LEDM ConsumableConfigDyn)
+
+public struct Supply: Equatable {
+    public var type = ""            // "toner", "tonerCartridge", ...
+    public var color = ""           // "Black"
+    public var level: Int? = nil    // percent remaining, nil when unknown
+    public var state = ""           // "ok", "low", "veryLow", "missing", ...
+    public var quantityState = ""   // "positive", "unknown", ...
+    public var brand = ""           // "HP", or another maker's name for third-party toner
+    public var productNumber = ""   // "CE285A"
+
+    public var isToner: Bool {
+        ["toner", "tonercartridge", "rechargeabletoner"].contains(type.lowercased())
+    }
+}
+
+/// Reads ConsumableConfigDyn.xml.  Only the elements HPLIP reads.
+public func parseSupplies(_ xml: [UInt8]) -> [Supply] {
+    var out: [Supply] = []
+    var p = 0
+    while let (c, next) = xmlElement(xml, p, xml.count, "ConsumableInfo") {
+        p = next
+        var s = Supply()
+        s.type = xmlText(xml, c.start, c.end, "ConsumableTypeEnum", limit: 63) ?? ""
+        s.color = xmlText(xml, c.start, c.end, "MarkerColor", limit: 63) ?? ""
+        if let l = xmlText(xml, c.start, c.end, "ConsumablePercentageLevelRemaining", limit: 15),
+           let v = Int(l.trimmingCharacters(in: .whitespaces)), (0...100).contains(v) {
+            s.level = v
+        }
+        s.state = xmlText(xml, c.start, c.end, "ConsumableState", limit: 31) ?? ""
+        s.quantityState = xmlText(xml, c.start, c.end, "MeasuredQuantityState", limit: 31) ?? ""
+        s.brand = xmlText(xml, c.start, c.end, "Brand", limit: 63) ?? ""
+        s.productNumber = xmlText(xml, c.start, c.end, "ProductNumber", limit: 31)
+            ?? xmlText(xml, c.start, c.end, "ConsumableSelectibilityNumber", limit: 31) ?? ""
+        out.append(s)
+    }
+    return out
+}
+
+/// The CUPS lines for a ReportLevels command: one black toner marker.
+/// A level the printer can't measure (third-party toner usually) is -2,
+/// which CUPS and macOS show as unknown; -3 when the printer only says
+/// some is left.
+public func markerLines(_ supplies: [Supply]) -> [String] {
+    let toner = supplies.first { $0.isToner && $0.state.lowercased() != "missing" } ?? supplies.first { $0.isToner }
+    guard let t = toner else { return [] }
+    var level: Int
+    let st = t.state.lowercased()
+    if st == "missing" {
+        level = 0
+    } else if let l = t.level, !(l == 0 && t.quantityState.lowercased() == "unknown") {
+        level = l
+    } else {
+        level = st == "ok" ? -3 : -2
+    }
+    var lines = ["ATTR: marker-colors=#000000 marker-levels=\(level) marker-low-levels=10 "
+                 + "marker-high-levels=100 marker-names=Black marker-types=toner"]
+    let low = ["low", "verylow"].contains(st) || (level >= 0 && level <= 10 && st != "missing")
+    let empty = st == "missing" || level == 0
+    lines.append(empty ? "STATE: +toner-empty-warning" : "STATE: -toner-empty-warning")
+    lines.append(low && !empty ? "STATE: +toner-low-warning" : "STATE: -toner-low-warning")
+    return lines
+}

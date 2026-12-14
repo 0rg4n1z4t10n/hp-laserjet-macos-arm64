@@ -61,12 +61,20 @@ jobs:
           sudo installer -pkg dist/*.pkg -target /
           ls -lR /Library/Printers/hpjbig /Library/Printers/PPDs/Contents/Resources/hpjbig-*
           # The installed programs are the Swift ones, for both kinds of Mac.
-          for f in filter/rastertohpjbig libexec/hpjbig-firmwared libexec/arm2hpdl bin/hpjbig-wifi; do
+          for f in filter/rastertohpjbig filter/commandtohpjbig libexec/hpjbig-firmwared libexec/arm2hpdl bin/hpjbig-wifi; do
             p=/Library/Printers/hpjbig/$f
             echo "$f: $(lipo -archs "$p")"
             otool -L "$p" | grep -q libswiftCore || { echo "$f is not the Swift build"; exit 1; }
           done
           sudo launchctl print system/hpjbig.firmwared | head -25
+          sudo launchctl print system/hpjbig.get-firmware | head -25
+          # The Wi-Fi app, and the PPDs that open it from Printers & Scanners.
+          app="/Library/Printers/hpjbig/hpjbig Printer Utility.app"
+          plutil -lint "$app/Contents/Info.plist"
+          echo "app: $(lipo -archs "$app/Contents/MacOS/hpjbig Printer Utility")"
+          codesign --verify --deep --strict "$app"
+          gzip -dc /Library/Printers/PPDs/Contents/Resources/hpjbig-HP-LaserJet-Pro-P1102w.ppd.gz \
+            | grep '^\*APPrinterUtilityPath: "/Library/Printers/hpjbig/hpjbig Printer Utility.app"'
           sleep 6
           cat /Library/Logs/hpjbig-firmwared.log || true
 
@@ -76,7 +84,11 @@ jobs:
       - name: Firmware helper (downloads Apple's signed HP package)
         if: matrix.os == 'macos-15'
         run: |
+          # The installer's background job fetches it; a copy run by hand
+          # waits for that one, then finds the firmware already there.
           sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware
+          cat /Library/Logs/hpjbig-get-firmware.log || true
+          grep -q 'installed /Library/Printers/hpjbig/firmware/sihpP1005.dl' /Library/Logs/hpjbig-get-firmware.log
           ls -l /Library/Printers/hpjbig/firmware
           for f in sihpP1005.dl sihpP1006.dl sihpP1505.dl; do
             test "$(head -c 2 /Library/Printers/hpjbig/firmware/$f | xxd -p)" = beef
@@ -140,7 +152,7 @@ jobs:
         run: |
           swift build -c release --arch arm64 --arch x86_64
           bin=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)
-          for f in rastertohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared; do
+          for f in rastertohpjbig commandtohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared hpjbig-utility; do
             echo "$f: $(lipo -archs "$bin/$f")"
           done
 

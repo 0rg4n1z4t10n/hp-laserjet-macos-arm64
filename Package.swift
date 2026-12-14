@@ -5,12 +5,14 @@ import PackageDescription
 
 let package = Package(
     name: "hpjbig",
-    platforms: [.macOS(.v11)],
+    platforms: [.macOS(.v13)],
     products: [
         .executable(name: "rastertohpjbig", targets: ["rastertohpjbig"]),
         .executable(name: "arm2hpdl", targets: ["arm2hpdl"]),
         .executable(name: "hpjbig-wifi", targets: ["hpjbig-wifi"]),
         .executable(name: "hpjbig-firmwared", targets: ["hpjbig-firmwared"]),
+        .executable(name: "hpjbig-utility", targets: ["hpjbig-utility"]),
+        .executable(name: "commandtohpjbig", targets: ["commandtohpjbig"]),
     ],
     targets: [
         // libcups (raster, PPD, side channel): the filter's only C calls.
@@ -20,8 +22,21 @@ let package = Package(
         .executableTarget(name: "rastertohpjbig", dependencies: ["CCups", "HPJBIGCore"],
                           path: "Sources/rastertohpjbig"),
         .executableTarget(name: "arm2hpdl", dependencies: ["HPJBIGCore"], path: "Sources/arm2hpdl"),
-        .executableTarget(name: "hpjbig-wifi", dependencies: ["HPJBIGCore"], path: "Sources/hpjbig-wifi",
-                          linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("CoreFoundation")]),
+        // The two ways to reach a printer's settings (network and USB),
+        // shared by the hpjbig-wifi command and the Printer Utility app.
+        .target(name: "HPJBIGWifi", dependencies: ["HPJBIGCore"], path: "Sources/HPJBIGWifi",
+                linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("CoreFoundation")]),
+        .executableTarget(name: "hpjbig-wifi", dependencies: ["HPJBIGCore", "HPJBIGWifi"],
+                          path: "Sources/hpjbig-wifi"),
+        // "hpjbig Printer Utility": Wi-Fi setup in a window.  build-pkg.sh
+        // wraps it in an .app bundle; Printers & Scanners opens it through
+        // the PPDs' *APPrinterUtilityPath.
+        .executableTarget(name: "hpjbig-utility", dependencies: ["HPJBIGCore", "HPJBIGWifi"],
+                          path: "Sources/hpjbig-utility",
+                          linkerSettings: [.linkedFramework("SwiftUI"), .linkedFramework("AppKit")]),
+        // The CUPS command filter: supply levels for Printers & Scanners.
+        .executableTarget(name: "commandtohpjbig", dependencies: ["HPJBIGCore", "HPJBIGWifi"],
+                          path: "Sources/commandtohpjbig"),
         .executableTarget(name: "hpjbig-firmwared", dependencies: ["HPJBIGCore"],
                           path: "Sources/hpjbig-firmwared"),
         .testTarget(name: "HPJBIGCoreTests", dependencies: ["HPJBIGCore"], path: "Tests/HPJBIGCoreTests"),

@@ -172,12 +172,14 @@ func dateTime() -> String {
 }
 
 var writer = StreamWriter(settings: settings)
+var status: BackChannelStatus? = nil
 var header = cups_page_header2_t()
 var page = 0
 while !canceled() && cupsRasterReadHeader2(ras, &header) != 0 {
     page += 1
     if page == 1 {
         maybeSendFirmware()
+        status = BackChannelStatus.start()
         writer.startDocument(dateTime: dateTime())
         write(writer.take())
     }
@@ -228,6 +230,7 @@ while !canceled() && cupsRasterReadHeader2(ras, &header) != 0 {
 if page > 0 {
     writer.endDocument()
     write(writer.take())
+    status?.waitForJobEnd(canceled: canceled)
 } else {
     msg("WARNING", "No pages found in the raster data")
 }

@@ -1,5 +1,6 @@
 // The two ways to reach a printer's LEDM settings: its web server on the
-// network, or the vendor HTTP interface on USB (IOKit).
+// network, or the vendor HTTP interface on USB (IOKit).  Shared by the
+// hpjbig-wifi command and the hpjbig Printer Utility app.
 
 import Darwin
 import Foundation
@@ -7,27 +8,50 @@ import HPJBIGCore
 import IOKit
 import IOKit.usb
 
-let hpVendor = 0x03f0
+public let hpVendor = 0x03f0
 
-func warn(_ s: String) {
+/// Where the transports report problems that are not errors (a failed
+/// read, a refused connection).  The command line tool prints them; the
+/// app keeps them for its log.
+public var transportWarn: (String) -> Void = { s in
     FileHandle.standardError.write(Data("hpjbig-wifi: \(s)\n".utf8))
 }
 
-func die(_ s: String) -> Never {
-    warn(s)
-    exit(1)
+func warn(_ s: String) { transportWarn(s) }
+
+/// Why the USB settings interface could not be opened.  `description` is
+/// the message the command line tool prints.
+public enum TransportError: Error, CustomStringConvertible {
+    case noPrinter
+    case noSettingsInterface
+    case cannotReach(String)
+    case busy
+
+    public var description: String {
+        switch self {
+        case .noPrinter:
+            return "no HP printer found on USB.  Connect the printer with a USB cable and turn it on; "
+                + "'hpjbig-wifi list --all' shows every USB device."
+        case .noSettingsInterface:
+            return "the HP printer on USB has no settings interface; this tool works with the LaserJet Pro P1100w "
+                + "series and other models HP set up over USB.  'hpjbig-wifi list' shows what it has."
+        case let .cannotReach(s): return s
+        case .busy:
+            return "another program is using the printer's settings interface.  Quit HP or other printer utilities and try again."
+        }
+    }
 }
 
 // MARK: TCP
 
-final class TCPTransport: LEDMTransport {
-    let host: String
-    let port: String
-    var whereDescription: String { "\(host):\(port) (network)" }
+public final class TCPTransport: LEDMTransport {
+    public let host: String
+    public let port: String
+    public var whereDescription: String { "\(host):\(port) (network)" }
 
     /// "ADDR" or "ADDR:PORT" (an address with more than one colon is IPv6
     /// with no port).
-    init(spec: String) {
+    public init(spec: String) {
         let parts = spec.split(separator: ":", omittingEmptySubsequences: false)
         if parts.count == 2 && !parts[1].contains("]") {
             host = String(parts[0].prefix(99))
@@ -38,13 +62,13 @@ final class TCPTransport: LEDMTransport {
         }
     }
 
-    func exchange(_ request: [UInt8], timeout: Int) -> [UInt8]? {
+    public func exchange(_ request: [UInt8], timeout: Int) -> [UInt8]? {
         var hints = addrinfo()
         hints.ai_socktype = SOCK_STREAM
         var ai: UnsafeMutablePointer<addrinfo>? = nil
         let e = getaddrinfo(host, port, &hints, &ai)
         if e != 0 {
-            FileHandle.standardError.write(Data("hpjbig-wifi: \(host): \(String(cString: gai_strerror(e)))\n".utf8))
+            warn("\(host): \(String(cString: gai_strerror(e)))")
             return nil
         }
         defer { freeaddrinfo(ai) }
@@ -92,7 +116,7 @@ final class TCPTransport: LEDMTransport {
 // MARK: USB
 
 /// Vendor interfaces that carry LEDM HTTP, in the order HPLIP tries them.
-let ledmInterfaces: [(sub: Int, proto: Int, what: String)] = [
+public let ledmInterfaces: [(sub: Int, proto: Int, what: String)] = [
     (0xcc, 0x00, "LEDM"),
     (0x04, 0x01, "EWS-LEDM"),
     (0x01, 0x01, "EWS"),
@@ -140,8 +164,8 @@ func cfString(_ s: io_service_t, _ key: String, _ oldKey: String) -> String {
     return ""
 }
 
-func productName(_ d: io_service_t) -> String { cfString(d, "kUSBProductString", "USB Product Name") }
-func serialNumber(_ d: io_service_t) -> String {
+public func productName(_ d: io_service_t) -> String { cfString(d, "kUSBProductString", "USB Product Name") }
+public func serialNumber(_ d: io_service_t) -> String {
     let s = cfString(d, "kUSBSerialNumberString", "USB Serial Number")
     return String(decoding: Array(s.utf8).prefix(63), as: UTF8.self)
 }
@@ -155,7 +179,7 @@ func serialNumber(_ d: io_service_t) -> String {
 /// matching key, so a match on it finds nothing.  With `allDevices`, the
 /// other USB devices are printed too (for 'list --all').
 @discardableResult
-func walkHP(pid wantPID: Int, print: Bool, allDevices: Bool = false,
+public func walkHP(pid wantPID: Int, print: Bool, allDevices: Bool = false,
             _ fn: ((io_service_t, io_service_t, Int) -> Bool)? = nil) -> Int {
     var it: io_iterator_t = 0
     if IOServiceGetMatchingServices(mach_port_t(0), IOServiceMatching("IOUSBHostDevice"), &it) != KERN_SUCCESS {
@@ -213,19 +237,22 @@ func walkHP(pid wantPID: Int, print: Bool, allDevices: Bool = false,
 
 typealias USBInterface = UnsafeMutablePointer<UnsafeMutablePointer<IOUSBInterfaceInterface300>?>
 
-final class USBTransport: LEDMTransport {
+public final class USBTransport: LEDMTransport {
     let intf: USBInterface
     var pipeIn: UInt8 = 0
     var pipeOut: UInt8 = 0
-    let whereDescription: String
+    public let whereDescription: String
     let verbose: Int
 
-    init(pid: Int, verbose: Int) {
+    /// The HP printer on USB with a settings interface; with `serial`, only
+    /// the one with that USB serial number (from a CUPS usb:// URI).
+    public init(pid: Int, verbose: Int, serial: String? = nil) throws {
         self.verbose = verbose
         var picked: io_service_t = 0
         var pickedWhich = 99
         var pickedName = ""
         let seen = walkHP(pid: pid, print: false) { dev, intf, which in
+            if let want = serial, !want.isEmpty, serialNumber(dev) != want { return false }
             if picked != 0 && which >= pickedWhich { return false }   // keep the preferred kind
             if picked != 0 { IOObjectRelease(picked) }
             IOObjectRetain(intf)
@@ -235,12 +262,7 @@ final class USBTransport: LEDMTransport {
             return false
         }
         if picked == 0 {
-            if seen == 0 {
-                die("no HP printer found on USB.  Connect the printer with a USB cable and turn it on; "
-                    + "'hpjbig-wifi list --all' shows every USB device.")
-            }
-            die("the HP printer on USB has no settings interface; this tool works with the LaserJet Pro P1100w "
-                + "series and other models HP set up over USB.  'hpjbig-wifi list' shows what it has.")
+            throw seen == 0 ? TransportError.noPrinter : TransportError.noSettingsInterface
         }
         var plug: UnsafeMutablePointer<UnsafeMutablePointer<IOCFPlugInInterface>?>? = nil
         var score: Int32 = 0
@@ -248,19 +270,23 @@ final class USBTransport: LEDMTransport {
                                                    cfPlugInInterfaceID, &plug, &score)
         IOObjectRelease(picked)
         guard kr == KERN_SUCCESS, let plug = plug, let plugIf = plug.pointee else {
-            die("cannot reach the printer's USB interface (0x\(String(kr, radix: 16)))")
+            throw TransportError.cannotReach("cannot reach the printer's USB interface (0x\(String(kr, radix: 16)))")
         }
         var raw: LPVOID? = nil
         _ = plugIf.pointee.QueryInterface(plug, CFUUIDGetUUIDBytes(usbInterfaceInterfaceID300), &raw)
         _ = plugIf.pointee.Release(plug)
-        guard let raw = raw else { die("cannot use the printer's USB interface") }
+        guard let raw = raw else { throw TransportError.cannotReach("cannot use the printer's USB interface") }
         intf = raw.assumingMemoryBound(to: UnsafeMutablePointer<IOUSBInterfaceInterface300>?.self)
         let ifc = intf.pointee!.pointee
         let r = ifc.USBInterfaceOpen(intf)
         if r == ioReturnExclusiveAccess {
-            die("another program is using the printer's settings interface.  Quit HP or other printer utilities and try again.")
+            _ = ifc.Release(intf)
+            throw TransportError.busy
         }
-        if r != kIOReturnSuccess { die("cannot open the printer's USB interface (0x\(String(UInt32(bitPattern: r), radix: 16)))") }
+        if r != kIOReturnSuccess {
+            _ = ifc.Release(intf)
+            throw TransportError.cannotReach("cannot open the printer's USB interface (0x\(String(UInt32(bitPattern: r), radix: 16)))")
+        }
         var neps: UInt8 = 0
         _ = ifc.GetNumEndpoints(intf, &neps)
         if neps > 0 {
@@ -273,7 +299,11 @@ final class USBTransport: LEDMTransport {
                 if dir == UInt8(kUSBOut) && pipeOut == 0 { pipeOut = i }
             }
         }
-        if pipeIn == 0 || pipeOut == 0 { die("the printer's settings interface has no bulk pipes") }
+        if pipeIn == 0 || pipeOut == 0 {
+            _ = ifc.USBInterfaceClose(intf)
+            _ = ifc.Release(intf)
+            throw TransportError.cannotReach("the printer's settings interface has no bulk pipes")
+        }
         whereDescription = "\(pickedName.isEmpty ? "HP printer" : pickedName) (USB, \(ledmInterfaces[pickedWhich].what) interface)"
         drain()
     }
@@ -296,7 +326,7 @@ final class USBTransport: LEDMTransport {
         }
     }
 
-    func exchange(_ request: [UInt8], timeout: Int) -> [UInt8]? {
+    public func exchange(_ request: [UInt8], timeout: Int) -> [UInt8]? {
         let ifc = intf.pointee!.pointee
         var req = request
         var r = req.withUnsafeMutableBytes {

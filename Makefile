@@ -59,7 +59,7 @@ test: all decoders
 # build above stays as the reference the tests compare them with.
 SWIFT_OUT = $(BUILD)/swift
 SWIFT_ARCHS ?= --arch arm64 --arch x86_64
-SWIFT_TOOLS = rastertohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared
+SWIFT_TOOLS = rastertohpjbig commandtohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared hpjbig-utility
 swift: | $(BUILD)
 	@grep -q '"$(VERSION)"' Sources/HPJBIGCore/Version.swift || \
 	  printf '// Set by the Makefile from VERSION.\npublic let hpjbigVersion = "%s"\n' '$(VERSION)' > Sources/HPJBIGCore/Version.swift
