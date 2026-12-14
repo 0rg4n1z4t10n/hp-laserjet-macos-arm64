@@ -36,6 +36,7 @@
 #include <mach-o/loader.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#include <mach/mach_time.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -430,7 +431,7 @@ static struct image load_image(const char *path, bool main_exe)
             gprot_set(sg->vmaddr + im.slide, sg->vmsize, sg->initprot);
         } else if (lc->cmd == LC_UNIXTHREAD) {
             uint32_t *t = (uint32_t *)(lc + 1);
-            if (t[0] == x86_THREAD_STATE64) {
+            if (t[0] == 4 /* x86_THREAD_STATE64 */) {
                 uint64_t *regs = (uint64_t *)(t + 2);
                 im.entry = regs[16] + im.slide;      /* rip */
             }
