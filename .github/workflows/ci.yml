@@ -11,6 +11,9 @@ permissions:
   contents: read
 
 env:
+  # Every build gets its own version, shown in Printers & Scanners
+  # ("Driver Version") so a tester can tell which build a printer uses.
+  VERSION: 0.2.${{ github.run_number }}
   # Reference implementation for the golden tests.
   FOO2ZJS_SHA: 3bab462024694eb292d9f6a9ea8db97c9db9a342
 
@@ -80,6 +83,28 @@ jobs:
 
       - name: Print through cupsd (sandboxed filter, fake network printer)
         run: ./tests/cups-queue-test.sh
+
+      - name: Reinstalling updates printers set up with an older driver
+        run: |
+          # A printer added with an older hpjbig PPD (no supply levels, A4
+          # and density 5 chosen) gets the new PPD and keeps its choices.
+          python3 -I scripts/gen-ppds.py 0.1.0 "$RUNNER_TEMP/oldppd" > /dev/null
+          sed -e 's/^\*DefaultPageSize: Letter/*DefaultPageSize: A4/' \
+              -e 's/^\*DefaultHPDensity: 3/*DefaultHPDensity: 5/' \
+              -e '/cupsCommands/d;/commandtohpjbig/d;/APPrinterUtilityPath/d' \
+              "$RUNNER_TEMP/oldppd/HP-LaserJet-Pro-P1102w.ppd" > "$RUNNER_TEMP/old.ppd"
+          sudo lpadmin -p hpjbig_old -E -v socket://127.0.0.1:9 -P "$RUNNER_TEMP/old.ppd"
+          sudo /Library/Printers/hpjbig/bin/hpjbig-update-queues -n
+          sudo installer -pkg dist/*.pkg -target / 2>&1 | tail -3
+          sudo cat /etc/cups/ppd/hpjbig_old.ppd > now.ppd
+          grep "^\*FileVersion: \"$VERSION\"" now.ppd
+          grep '^\*cupsCommands: "ReportLevels"' now.ppd
+          grep '^\*APPrinterUtilityPath' now.ppd
+          grep '^\*DefaultPageSize: A4' now.ppd
+          grep '^\*DefaultHPDensity: 5' now.ppd
+          lpoptions -p hpjbig_old -l | grep -i 'pagesize.*\*A4'
+          lpstat -l -p hpjbig_old | head -5
+          sudo lpadmin -x hpjbig_old
 
       - name: Firmware helper (downloads Apple's signed HP package)
         if: matrix.os == 'macos-15'

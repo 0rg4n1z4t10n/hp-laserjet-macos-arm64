@@ -101,7 +101,8 @@ func cmdStatus(_ c: LEDMClient) -> Int32 {
     let st = c.status(ad)
     print("Printer:       \(c.transport.whereDescription)")
     print("Wi-Fi adapter: \(ad.name) (radio \(ad.power.isEmpty ? "state unknown" : ad.power))")
-    print("Network:       \(st.ssid.isEmpty ? "(none)" : st.ssid)")
+    print("Network:       \(st.ssid.isEmpty ? "(none)" : st.ssid)"
+          + (st.ssid.isEmpty || usableIP(st.ip) ? "" : " (saved, not connected)"))
     print("IP address:    \(st.ip.isEmpty ? "(none)" : st.ip)\(st.method.isEmpty ? "" : " (\(st.method))")")
     if !st.gateway.isEmpty { print("Router:        \(st.gateway)") }
     if !st.host.isEmpty { print("Host name:     \(st.host)") }
@@ -162,18 +163,23 @@ func cmdJoin(_ c: LEDMClient, ssid: String, security: String?, passwordStdin: Bo
     enc = wordOnly(enc)
     if enc.isEmpty { enc = "wpa" }
 
-    let xml: String
-    if enc.lowercased() == "none" {
-        xml = LEDMClient.profileXML(ssid: ssid, mode: mode, encryption: "none", password: nil)
-    } else {
-        let pw = readPassword(ssid: ssid, fromStdin: passwordStdin)
-        let l = pw.utf8.count
-        if enc.lowercased() == "wpa" && (l < 8 || l > 63) { die("a WPA password has 8 to 63 characters") }
-        xml = LEDMClient.profileXML(ssid: ssid, mode: mode, encryption: enc, password: pw)
+    var pw: String? = nil
+    if securityKind(enc) != .open {
+        let p = readPassword(ssid: ssid, fromStdin: passwordStdin)
+        let l = p.utf8.count
+        if securityKind(enc) == .wpa && (l < 8 || l > 63) { die("a WPA password has 8 to 63 characters") }
+        pw = p
     }
-    let r = c.http("PUT", "\(ledmAdapters)/\(ad.name)/Profiles/Active", xml: xml, timeout: 60)
-    if r.code != 200 && r.code != 204 {
-        warn("the printer refused the network settings (HTTP \(r.code))")
+    let attempts = c.join(ad, ssid: ssid, mode: mode, security: enc, password: pw)
+    pw = nil
+    guard let last = attempts.last, last.code == 200 || last.code == 204 else {
+        warn("the printer refused the network settings for \"\(ssid)\":")
+        for t in attempts {
+            FileHandle.standardError.write(Data(("  security \(t.encryption): HTTP \(t.code)"
+                + (t.reason.isEmpty ? "" : " (\(t.reason))") + "\n").utf8))
+        }
+        FileHandle.standardError.write(Data(("Check the password.  'hpjbig-wifi -vv join NETWORK' shows the "
+            + "printer's full replies (never the password).\n").utf8))
         return 1
     }
     print("The printer accepted the settings for \"\(ssid)\" and is joining it.")

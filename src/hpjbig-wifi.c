@@ -401,6 +401,77 @@ static int cmd_list(int pid, int all) { (void)pid; (void)all; die("listing USB p
 
 /* ------------------------------------------------------------ HTTP */
 
+/* A copy of s with the text of every element whose name speaks of a key or
+ * password replaced by "(hidden)", so verbose logs never show a password. */
+static char *redact_secrets(const char *s, size_t n)
+{
+    char *o = malloc(n + 1 + 64), *w = o;
+    size_t cap = n + 64, i = 0;
+    if (!o) die("out of memory");
+    while (i < n) {
+        if ((size_t)(w - o) + 16 >= cap) {
+            size_t off = (size_t)(w - o);
+            cap *= 2;
+            o = realloc(o, cap + 1);
+            if (!o) die("out of memory");
+            w = o + off;
+        }
+        char c = s[i];
+        *w++ = c;
+        if (c != '<' || i + 1 >= n || s[i + 1] == '/') { i++; continue; }
+        size_t q = i + 1;
+        while (q < n && s[q] != '>') q++;
+        if (q >= n) { i++; continue; }
+        size_t ne = i + 1;
+        while (ne < q && !isspace((unsigned char)s[ne]) && s[ne] != '/') ne++;
+        char name[128];
+        size_t nl = ne - (i + 1);
+        if (nl >= sizeof(name)) nl = sizeof(name) - 1;
+        for (size_t k = 0; k < nl; k++) name[k] = (char)tolower((unsigned char)s[i + 1 + k]);
+        name[nl] = 0;
+        const char *local = strrchr(name, ':');
+        local = local ? local + 1 : name;
+        size_t tl = q - i;            /* bytes after '<' up to and with '>' */
+        while ((size_t)(w - o) + tl + 16 >= cap) {
+            size_t off = (size_t)(w - o);
+            cap *= 2;
+            o = realloc(o, cap + 1);
+            if (!o) die("out of memory");
+            w = o + off;
+        }
+        memcpy(w, s + i + 1, tl);
+        w += tl;
+        i = q + 1;
+        int secret = strstr(local, "passphrase") || strstr(local, "password") || strstr(local, "key")
+                     || strstr(local, "psk") || strstr(local, "secret");
+        if (secret && s[q - 1] != '/' && i < n && s[i] != '<') {
+            while (i < n && s[i] != '<') i++;
+            memcpy(w, "(hidden)", 8);
+            w += 8;
+        }
+    }
+    *w = 0;
+    return o;
+}
+
+/* What a refusal says, in one short line: the reply's text without markup. */
+static void reply_reason(const char *b, size_t n, char *out, size_t size)
+{
+    size_t o = 0;
+    int in_tag = 0, space = 0;
+    for (size_t i = 0; i < n && o + 2 < size && o < 160; i++) {
+        unsigned char c = (unsigned char)b[i];
+        if (c == '<') { in_tag = 1; continue; }
+        if (c == '>') { in_tag = 0; space = 1; continue; }
+        if (in_tag) continue;
+        if (c <= 32 || c >= 127) { space = 1; continue; }
+        if (space && o) out[o++] = ' ';
+        space = 0;
+        out[o++] = (char)c;
+    }
+    out[o] = 0;
+}
+
 typedef struct { int code; buf_t raw; const char *body; size_t body_len; buf_t dechunked; } reply_t;
 
 static void reply_free(reply_t *r) { buf_free(&r->raw); buf_free(&r->dechunked); }
@@ -416,7 +487,11 @@ static int http(xport_t *x, const char *method, const char *uri, const char *xml
         method, uri, blen, xml ? xml : "");
     if (n < 0) die("out of memory");
     vlog(">>> %s %s\n", method, uri);
-    if (xml && !strstr(xml, "PassPhrase")) vlog("%s\n", xml);   /* never log a password */
+    if (xml && Verbose) {                       /* never log a password */
+        char *r = redact_secrets(xml, strlen(xml));
+        vlog("%s\n", r);
+        free(r);
+    }
     int r = x->exchange(x, req, (size_t)n, &out->raw, timeout_s);
     free(req);
     if (r < 0 || !out->raw.p) { out->code = -1; return -1; }
@@ -444,7 +519,11 @@ static int http(xport_t *x, const char *method, const char *uri, const char *xml
         out->body_len = body_len;
     }
     vlog("<<< %d (%zu bytes)\n", out->code, out->body_len);
-    if (Verbose > 1) vlog("%.*s\n", (int)out->body_len, out->body);
+    if (Verbose > 1) {
+        char *r = redact_secrets(out->body, out->body_len);
+        vlog("%s\n", r);
+        free(r);
+    }
     return 0;
 }
 
@@ -682,7 +761,8 @@ static int cmd_status(xport_t *x)
     get_status(x, &ad, &st);
     printf("Printer:       %s\n", x->where);
     printf("Wi-Fi adapter: %s (radio %s)\n", ad.name, ad.power[0] ? ad.power : "state unknown");
-    printf("Network:       %s\n", st.ssid[0] ? st.ssid : "(none)");
+    printf("Network:       %s%s\n", st.ssid[0] ? st.ssid : "(none)",
+           st.ssid[0] && !usable_ip(st.ip) ? " (saved, not connected)" : "");
     printf("IP address:    %s%s%s%s\n", st.ip[0] ? st.ip : "(none)",
            st.method[0] ? " (" : "", st.method, st.method[0] ? ")" : "");
     if (st.gw[0]) printf("Router:        %s\n", st.gw);
@@ -734,6 +814,68 @@ static char *read_password(const char *ssid, int from_stdin)
 #endif
 }
 
+/* The kind of security a network uses, whatever the firmware calls it
+ * ("wpa", "WPA2", "WPA_PSK", "wpa2Psk", "WEP", "none", "open"...). */
+enum { SEC_OPEN, SEC_WEP, SEC_WPA };
+static int sec_kind(const char *s)
+{
+    if (!s[0] || !strcasecmp(s, "none") || !strcasecmp(s, "open")) return SEC_OPEN;
+    if (strcasestr(s, "wep")) return SEC_WEP;
+    return SEC_WPA;
+}
+
+/* The security words of the printer's saved network, if it has one. */
+static int saved_security(xport_t *x, const adapter_t *ad, char *enc, char *auth, size_t size)
+{
+    char uri[200];
+    reply_t r;
+    const char *a, *b;
+    int ok = 0;
+    enc[0] = auth[0] = 0;
+    snprintf(uri, sizeof(uri), ADAPTERS "/%s/Profiles/Active", ad->name);
+    if (http_get(x, uri, &r, 30) == 200 && xml_elem(r.body, r.body + r.body_len, "WifiProfile", &a, &b)) {
+        xml_text(a, b, "EncryptionType", enc, size);
+        xml_text(a, b, "AuthenticationMode", auth, size);
+        word_only(enc);
+        word_only(auth);
+        ok = enc[0] != 0;
+    }
+    reply_free(&r);
+    return ok;
+}
+
+typedef struct { char enc[32], auth[32]; } cand_t;
+
+static void add_cand(cand_t *c, int *n, const char *e, const char *a)
+{
+    char ee[32], aa[32];
+    snprintf(ee, sizeof(ee), "%s", e);
+    snprintf(aa, sizeof(aa), "%s", a);
+    word_only(ee);
+    word_only(aa);
+    if (!ee[0] || !aa[0] || *n >= 4) return;
+    for (int i = 0; i < *n; i++)
+        if (!strcmp(c[i].enc, ee) && !strcmp(c[i].auth, aa)) return;
+    snprintf(c[*n].enc, sizeof(c[*n].enc), "%s", ee);
+    snprintf(c[*n].auth, sizeof(c[*n].auth), "%s", aa);
+    (*n)++;
+}
+
+/* The EncryptionType/AuthenticationMode pairs to offer the printer, in
+ * order: what its own scan called the network (as HP's tools send it), what
+ * its saved profile uses, then the plain LEDM words.  Firmware differs in
+ * which spelling it accepts (a P1102w answers 400 to some). */
+static int join_candidates(const char *scanned, const char *s_enc, const char *s_auth, cand_t *c)
+{
+    int n = 0, kind = sec_kind(scanned);
+    if (kind == SEC_OPEN) { add_cand(c, &n, "none", "open"); return n; }
+    add_cand(c, &n, scanned, scanned);
+    if (s_enc && s_enc[0] && sec_kind(s_enc) == kind) add_cand(c, &n, s_enc, s_auth && s_auth[0] ? s_auth : s_enc);
+    if (kind == SEC_WEP) add_cand(c, &n, "wep", "wep");
+    else { add_cand(c, &n, "wpa", "wpa"); add_cand(c, &n, "wpa2", "wpa2"); }
+    return n;
+}
+
 static int cmd_join(xport_t *x, const char *ssid, const char *enc_opt, int pw_stdin, int wait_s)
 {
     adapter_t ad;
@@ -755,8 +897,9 @@ static int cmd_join(xport_t *x, const char *ssid, const char *enc_opt, int pw_st
     }
     word_only(enc);
     if (!enc[0]) snprintf(enc, sizeof(enc), "wpa");
+    int kind = sec_kind(enc);
 
-    char *hex_ssid = tohex(ssid), *xml = NULL, *hex_pw = NULL;
+    char *hex_ssid = tohex(ssid), *hex_pw = NULL;
     static const char head[] =
         "<io:Profile xmlns:io=\"http://www.hp.com/schemas/imaging/con/ledm/iomgmt/2008/11/30\" "
         "xmlns:dd=\"http://www.hp.com/schemas/imaging/con/dictionaries/1.0/\" "
@@ -769,35 +912,51 @@ static int cmd_join(xport_t *x, const char *ssid, const char *enc_opt, int pw_st
         "<wifi:EncryptionType>%s</wifi:EncryptionType>"
         "<wifi:AuthenticationMode>%s</wifi:AuthenticationMode>%s"
         "</io:WifiProfile></io:AdapterProfile></io:Profile>";
-    if (!strcasecmp(enc, "none")) {
-        if (asprintf(&xml, head, hex_ssid, mode, "none", "open", "") < 0) die("out of memory");
-    } else {
+    char *key = NULL;
+    if (kind != SEC_OPEN) {
         char *pw = read_password(ssid, pw_stdin);
         size_t l = strlen(pw);
-        if (!strcasecmp(enc, "wpa") && (l < 8 || l > 63))
+        if (kind == SEC_WPA && (l < 8 || l > 63))
             die("a WPA password has 8 to 63 characters");
         hex_pw = tohex(pw);
         memset(pw, 0, l);
-        char *key = NULL;
         if (asprintf(&key, "<io:KeyInfo><io:WpaPassPhraseInfo><wifi:RsnEncryption>AESOrTKIP</wifi:RsnEncryption>"
                            "<wifi:RsnAuthorization>autoWPA</wifi:RsnAuthorization><wifi:PassPhrase>%s</wifi:PassPhrase>"
                            "</io:WpaPassPhraseInfo></io:KeyInfo>", hex_pw) < 0) die("out of memory");
-        if (asprintf(&xml, head, hex_ssid, mode, enc, enc, key) < 0) die("out of memory");
-        memset(key, 0, strlen(key));
-        free(key);
     }
+    cand_t cand[4];
+    char s_enc[32] = "", s_auth[32] = "";
+    if (kind != SEC_OPEN) saved_security(x, &ad, s_enc, s_auth, sizeof(s_enc));
+    int nc = join_candidates(enc, s_enc, s_auth, cand);
     char uri[200];
     snprintf(uri, sizeof(uri), ADAPTERS "/%s/Profiles/Active", ad.name);
-    reply_t r;
-    http(x, "PUT", uri, xml, &r, 60);
-    int code = r.code;
-    reply_free(&r);
-    memset(xml, 0, strlen(xml));
-    free(xml);
+    int codes[4], tried = 0, code = -1;
+    char reasons[4][200];
+    for (int i = 0; i < nc; i++) {
+        char *xml = NULL;
+        if (asprintf(&xml, head, hex_ssid, mode, cand[i].enc, cand[i].auth, key ? key : "") < 0) die("out of memory");
+        vlog("trying security %s/%s\n", cand[i].enc, cand[i].auth);
+        reply_t r;
+        http(x, "PUT", uri, xml, &r, 60);
+        code = codes[i] = r.code;
+        reply_reason(r.body ? r.body : "", r.body ? r.body_len : 0, reasons[i], sizeof(reasons[i]));
+        reply_free(&r);
+        memset(xml, 0, strlen(xml));
+        free(xml);
+        tried = i + 1;
+        /* Only a "bad request" is worth another spelling. */
+        if (code == 200 || code == 204 || code < 400 || code >= 500) break;
+    }
+    if (key) { memset(key, 0, strlen(key)); free(key); }
     if (hex_pw) { memset(hex_pw, 0, strlen(hex_pw)); free(hex_pw); }
     free(hex_ssid);
     if (code != 200 && code != 204) {
-        fprintf(stderr, "hpjbig-wifi: the printer refused the network settings (HTTP %d)\n", code);
+        fprintf(stderr, "hpjbig-wifi: the printer refused the network settings for \"%s\":\n", ssid);
+        for (int i = 0; i < tried; i++)
+            fprintf(stderr, "  security %s: HTTP %d%s%s%s\n", cand[i].enc, codes[i],
+                    reasons[i][0] ? " (" : "", reasons[i], reasons[i][0] ? ")" : "");
+        fprintf(stderr, "Check the password.  'hpjbig-wifi -vv join NETWORK' shows the "
+                        "printer's full replies (never the password).\n");
         return 1;
     }
     printf("The printer accepted the settings for \"%s\" and is joining it.\n", ssid);

@@ -139,7 +139,7 @@ public final class LEDMClient {
             + "Content-Type: text/xml; charset=utf-8\r\nContent-Length: \(body.count)\r\n\r\n").utf8)
         req += body
         vlog(">>> \(method) \(uri)\n")
-        if let x = xml, !x.contains("PassPhrase") { vlog("\(x)\n") }   // never log a password
+        if let x = xml { vlog(redactSecrets(x) + "\n") }   // never log a password
         defer { for i in req.indices { req[i] = 0 } }
         guard let raw = transport.exchange(req, timeout: timeout), !raw.isEmpty else {
             return HTTPReply(code: -1, body: [])
@@ -163,7 +163,7 @@ public final class LEDMClient {
             out = dechunked
         }
         vlog("<<< \(code) (\(out.count) bytes)\n")
-        if verbose > 1 { vlog(String(decoding: out, as: UTF8.self) + "\n") }
+        if verbose > 1 { vlog(redactSecrets(String(decoding: out, as: UTF8.self)) + "\n") }
         return HTTPReply(code: code, body: out)
     }
 
@@ -258,6 +258,94 @@ public func wordOnly(_ s: String) -> String {
     String(s.prefix(while: { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }))
 }
 
+/// The text of every element whose name speaks of a key or password,
+/// replaced with "(hidden)", so verbose logs never show a Wi-Fi password.
+public func redactSecrets(_ s: String) -> String {
+    let b = Array(s.utf8)
+    var o: [UInt8] = []
+    o.reserveCapacity(b.count)
+    var i = 0
+    while i < b.count {
+        o.append(b[i])
+        guard b[i] == 60, i + 1 < b.count, b[i + 1] != 47 else { i += 1; continue }   // "<", not "</"
+        var q = i + 1
+        while q < b.count && b[q] != 62 { q += 1 }
+        guard q < b.count else { i += 1; continue }
+        o += b[(i + 1)...q]
+        var nameEnd = i + 1
+        while nameEnd < q && !isSpace(b[nameEnd]) && b[nameEnd] != 47 { nameEnd += 1 }
+        let name = String(decoding: b[(i + 1)..<nameEnd], as: UTF8.self).lowercased()
+        let local = name.split(separator: ":").last.map(String.init) ?? name
+        i = q + 1
+        let secret = ["passphrase", "password", "key", "psk", "secret"].contains { local.contains($0) }
+        if secret && b[q - 1] != 47 && i < b.count && b[i] != 60 {
+            while i < b.count && b[i] != 60 { i += 1 }
+            o += Array("(hidden)".utf8)
+        }
+    }
+    return String(decoding: o, as: UTF8.self)
+}
+
+/// What a refusal says, in one short line: the reply's text without markup.
+public func replyReason(_ body: [UInt8]) -> String {
+    var o: [UInt8] = []
+    var inTag = false, space = false
+    for c in body {
+        if c == 60 { inTag = true; continue }
+        if c == 62 { inTag = false; space = true; continue }
+        if inTag { continue }
+        if c <= 32 || c >= 127 { space = true; continue }
+        if space && !o.isEmpty { o.append(32) }
+        space = false
+        o.append(c)
+        if o.count >= 160 { break }
+    }
+    return String(decoding: o, as: UTF8.self)
+}
+
+/// The kind of security a network uses, whatever the firmware calls it
+/// ("wpa", "WPA2", "WPA_PSK", "wpa2Psk", "WEP", "none", "open"...).
+public enum SecurityKind { case open, wep, wpa }
+
+public func securityKind(_ s: String) -> SecurityKind {
+    let l = s.lowercased()
+    if l.isEmpty || l == "none" || l == "open" { return .open }
+    if l.contains("wep") { return .wep }
+    return .wpa
+}
+
+/// The EncryptionType/AuthenticationMode pairs to offer the printer, in
+/// order.  First what its own scan called the network, as HP's tools send it;
+/// then what its saved profile uses; then the plain LEDM words.  Firmware
+/// differs in which spelling it accepts (a P1102w answers 400 to some).
+public func joinCandidates(scanned: String, saved: (encryption: String, auth: String)?) -> [(encryption: String, auth: String)] {
+    var out: [(encryption: String, auth: String)] = []
+    func add(_ enc: String, _ auth: String) {
+        let e = wordOnly(enc), a = wordOnly(auth)
+        if e.isEmpty || a.isEmpty || out.contains(where: { $0.encryption == e && $0.auth == a }) { return }
+        out.append((encryption: e, auth: a))
+    }
+    let kind = securityKind(scanned)
+    if kind == .open { return [("none", "open")] }
+    add(scanned, scanned)
+    if let sv = saved, securityKind(sv.encryption) == kind {
+        add(sv.encryption, sv.auth.isEmpty ? sv.encryption : sv.auth)
+    }
+    if kind == .wep {
+        add("wep", "wep")
+    } else {
+        add("wpa", "wpa")
+        add("wpa2", "wpa2")
+    }
+    return Array(out.prefix(4))
+}
+
+public struct JoinAttempt {
+    public var encryption: String
+    public var code: Int
+    public var reason: String
+}
+
 // MARK: LEDM
 
 public struct WifiAdapter {
@@ -347,6 +435,38 @@ extension LEDMClient {
         return nets
     }
 
+    /// The security words of the printer's saved network, if it has one.
+    public func savedSecurity(_ ad: WifiAdapter) -> (encryption: String, auth: String)? {
+        let r = get("\(ledmAdapters)/\(ad.name)/Profiles/Active", timeout: 30)
+        guard r.code == 200, let (c, _) = xmlElement(r.body, 0, r.body.count, "WifiProfile") else { return nil }
+        let e = wordOnly(cut(xmlText(r.body, c.start, c.end, "EncryptionType"), 31))
+        let a = wordOnly(cut(xmlText(r.body, c.start, c.end, "AuthenticationMode"), 31))
+        return e.isEmpty ? nil : (e, a)
+    }
+
+    /// Sends the network settings, trying each spelling of the security the
+    /// printer may want until it accepts one.  Returns the attempts made; the
+    /// last one succeeded when its code is 200 or 204.
+    public func join(_ ad: WifiAdapter, ssid: String, mode: String, security: String,
+                     password: String?) -> [JoinAttempt] {
+        let kind = securityKind(security)
+        let cands = kind == .open ? [(encryption: "none", auth: "open")]
+            : joinCandidates(scanned: security, saved: savedSecurity(ad))
+        var attempts: [JoinAttempt] = []
+        for c in cands {
+            let xml = kind == .open
+                ? LEDMClient.profileXML(ssid: ssid, mode: mode, encryption: "none", password: nil)
+                : LEDMClient.profileXML(ssid: ssid, mode: mode, encryption: c.encryption, password: password ?? "",
+                                        authentication: c.auth)
+            vlog("trying security \(c.encryption)/\(c.auth)\n")
+            let r = http("PUT", "\(ledmAdapters)/\(ad.name)/Profiles/Active", xml: xml, timeout: 60)
+            attempts.append(JoinAttempt(encryption: c.encryption, code: r.code, reason: replyReason(r.body)))
+            // Only a "bad request" is worth another spelling.
+            if r.code == 200 || r.code == 204 || r.code < 400 || r.code >= 500 { break }
+        }
+        return attempts
+    }
+
     public func status(_ ad: WifiAdapter) -> WifiStatus {
         var st = WifiStatus()
         var r = get("\(ledmAdapters)/\(ad.name)/Profiles/Active", timeout: 30)
@@ -378,7 +498,8 @@ extension LEDMClient {
 
     /// The Profiles/Active body for joining a network.  `password` is nil
     /// for an open network.
-    public static func profileXML(ssid: String, mode: String, encryption: String, password: String?) -> String {
+    public static func profileXML(ssid: String, mode: String, encryption: String, password: String?,
+                                  authentication: String? = nil) -> String {
         let head = "<io:Profile xmlns:io=\"http://www.hp.com/schemas/imaging/con/ledm/iomgmt/2008/11/30\" "
             + "xmlns:dd=\"http://www.hp.com/schemas/imaging/con/dictionaries/1.0/\" "
             + "xmlns:wifi=\"http://www.hp.com/schemas/imaging/con/wifi/2009/06/26\" "
@@ -396,7 +517,7 @@ extension LEDMClient {
             + "<wifi:RsnAuthorization>autoWPA</wifi:RsnAuthorization><wifi:PassPhrase>\(tohex(pw))</wifi:PassPhrase>"
             + "</io:WpaPassPhraseInfo></io:KeyInfo>"
         return head + "<wifi:EncryptionType>\(encryption)</wifi:EncryptionType>"
-            + "<wifi:AuthenticationMode>\(encryption)</wifi:AuthenticationMode>\(key)"
+            + "<wifi:AuthenticationMode>\(authentication ?? encryption)</wifi:AuthenticationMode>\(key)"
             + "</io:WifiProfile></io:AdapterProfile></io:Profile>"
     }
 }

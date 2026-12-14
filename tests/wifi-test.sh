@@ -48,10 +48,12 @@ prof=$(sed -n '/^PUT \/IoMgmt\/Adapters\/Wifi0\/Profiles\/Active$/{n;p;}' "$OUT/
 if grep -q "Joined.  IP address: 192.168.1.57" "$OUT/join.txt" \
     && grep -q "<wifi:SSID>$ssid_hex</wifi:SSID>" <<<"$prof" \
     && grep -q "<wifi:PassPhrase>$pw_hex</wifi:PassPhrase>" <<<"$prof" \
+    && grep -q "<wifi:EncryptionType>WPA2</wifi:EncryptionType><wifi:AuthenticationMode>WPA2</wifi:AuthenticationMode>" <<<"$prof" \
     && grep -q "<wifi:EncryptionType>wpa</wifi:EncryptionType><wifi:AuthenticationMode>wpa</wifi:AuthenticationMode>" <<<"$prof" \
+    && ! grep -q "refused" "$OUT/join.txt" \
     && grep -q "<wifi:CommunicationMode>infrastructure</wifi:CommunicationMode>" <<<"$prof" \
-    && python3 -I -c 'import sys,xml.dom.minidom as m; m.parseString(sys.stdin.read())' <<<"$prof"; then
-    pass "join (profile XML well formed, SSID and password hex-encoded, address reported)"
+    && python3 -I -c 'import sys,xml.dom.minidom as m; [m.parseString(l) for l in sys.stdin.read().splitlines() if l]' <<<"$prof"; then
+    pass "join (scan's WPA2 refused, then wpa taken; XML well formed, SSID and password hex-encoded, address reported)"
 else
     fail "join"; cat "$OUT/join.txt"; echo "$prof"
 fi
@@ -62,6 +64,31 @@ echo 'short' | $W --password-stdin join "Home Network" > "$OUT/short.txt" 2>&1 \
 
 $W join "No Such Network" > "$OUT/missing.txt" 2>&1 \
     && fail "unknown network accepted" || { grep -q 'cannot see a network called' "$OUT/missing.txt" && pass "unknown network refused"; }
+
+echo 'reject me please' | $W --password-stdin --wait 0 join "Home Network" > "$OUT/refused.txt" 2>&1 \
+    && fail "refused settings reported as accepted" \
+    || { grep -q 'refused the network settings for "Home Network"' "$OUT/refused.txt" \
+         && grep -q 'security WPA2: HTTP 400 (400 Bad Request Unsupported EncryptionType WPA2)' "$OUT/refused.txt" \
+         && grep -q 'security wpa: HTTP 400 (Invalid passphrase)' "$OUT/refused.txt" \
+         && ! grep -q 'reject me' "$OUT/refused.txt" \
+         && pass "refusal shows what the printer objected to" || { fail "refusal message"; cat "$OUT/refused.txt"; }; }
+
+pw_hex=$(printf 'correct horse battery' | od -An -tx1 | tr -d ' \n')
+saved_hex=$(printf 'saved secret' | od -An -tx1 | tr -d ' \n')
+echo 'correct horse battery' | $W -vv --password-stdin --wait 0 join "Home Network" > "$OUT/verbose.txt" 2>&1
+if grep -q 'trying security wpa/wpa' "$OUT/verbose.txt" && grep -q '<wifi:PassPhrase>(hidden)</wifi:PassPhrase>' "$OUT/verbose.txt" \
+    && ! grep -qi "$pw_hex" "$OUT/verbose.txt" && ! grep -qi "$saved_hex" "$OUT/verbose.txt" \
+    && ! grep -q 'correct horse' "$OUT/verbose.txt"; then
+    pass "verbose log hides passwords (sent and saved)"
+else
+    fail "verbose log"; cat "$OUT/verbose.txt"
+fi
+
+echo 'wrong password!' | $W --password-stdin --wait 0 join "Home Network" > /dev/null 2>&1
+$W status > "$OUT/status-saved.txt" 2>&1
+grep -q 'Network: *Home Network (saved, not connected)' "$OUT/status-saved.txt" \
+    && pass "status: a saved network with no address is not connected" \
+    || { fail "status saved, not connected"; cat "$OUT/status-saved.txt"; }
 
 $W --security none --wait 0 join "Cafe Free WiFi" > "$OUT/open.txt" 2>&1
 prof=$(sed -n '/^PUT \/IoMgmt\/Adapters\/Wifi0\/Profiles\/Active$/{n;p;}' "$OUT/puts.log" | tail -1)

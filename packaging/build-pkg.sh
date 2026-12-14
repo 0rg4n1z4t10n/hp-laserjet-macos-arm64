@@ -19,7 +19,7 @@ for t in rastertohpjbig commandtohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared hp
 done
 install -m 0755 $S/rastertohpjbig $S/commandtohpjbig "$P/filter/"
 install -m 0755 $S/hpjbig-firmwared $S/arm2hpdl "$P/libexec/"
-install -m 0755 scripts/hpjbig-get-firmware packaging/hpjbig-uninstall $S/hpjbig-wifi "$P/bin/"
+install -m 0755 scripts/hpjbig-get-firmware scripts/hpjbig-update-queues packaging/hpjbig-uninstall $S/hpjbig-wifi "$P/bin/"
 install -m 0644 LICENSE "$P/LICENSE.txt"
 install -m 0644 README.md "$P/README.md"
 touch "$P/firmware/.keep"

@@ -2,6 +2,8 @@
 # hpjbig driver: fix ownership (CUPS refuses filters that others can change)
 # start the P1005/P1006 firmware helper, and start getting the firmware
 # from Apple's HP package in the background (hpjbig.get-firmware).
+# Printers already set up with an older hpjbig driver get the new PPD
+# (CUPS keeps its own copy of each printer's PPD), keeping their settings.
 P=/Library/Printers/hpjbig
 chown -R root:wheel "$P" /Library/LaunchDaemons/hpjbig.firmwared.plist /Library/LaunchDaemons/hpjbig.get-firmware.plist
 chmod 0755 "$P" "$P/filter" "$P/bin" "$P/libexec" "$P/firmware"
@@ -14,4 +16,5 @@ launchctl bootstrap system /Library/LaunchDaemons/hpjbig.firmwared.plist 2>/dev/
     || launchctl kickstart -k system/hpjbig.firmwared 2>/dev/null || true
 launchctl bootstrap system /Library/LaunchDaemons/hpjbig.get-firmware.plist 2>/dev/null \
     || launchctl kickstart system/hpjbig.get-firmware 2>/dev/null || true
+"$P/bin/hpjbig-update-queues" || true
 exit 0

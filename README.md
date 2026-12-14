@@ -95,7 +95,7 @@ utility did for the P1100w series. The rest is left out:
    blocks a double-click. Either install it from Terminal:
 
    ```
-   sudo installer -pkg ~/Downloads/hpjbig-0.1.0.pkg -target /
+   sudo installer -pkg ~/Downloads/hpjbig-<version>.pkg -target /
    ```
 
    or double-click it, then open **System Settings > Privacy & Security**,
@@ -108,9 +108,22 @@ utility did for the P1100w series. The rest is left out:
 
    Then, under **Use**, choose **Select Software…** and pick the entry that
    ends in **hpjbig** (for example "HP LaserJet Professional P1102w, hpjbig
-   0.1.0"). If macOS picked another driver by itself, remove the printer and
+   0.2.40"). If macOS picked another driver by itself, remove the printer and
    add it again this way.
 4. Print a test page.
+
+### Updating
+
+Install the newer `.pkg` the same way. Printers that already use an hpjbig
+driver are moved to the new version by the installer, keeping their
+settings (paper size, density and so on); nothing needs to be removed or
+added again. To check, open the printer's queue, click the **i** button and
+look at **Driver Version**: each build has its own number. The same update
+can be run by hand, or previewed with `-n`:
+
+```
+sudo /Library/Printers/hpjbig/bin/hpjbig-update-queues -n
+```
 
 ### Firmware for the P1005, P1006, P1007, P1008, P1009 and P1505
 
@@ -150,9 +163,8 @@ Printers & Scanners > the printer > **Options & Supplies** > **Utility** >
 **Open Printer Utility**, where HP's utility used to be. It's also in
 `/Library/Printers/hpjbig/`. Press **Look for Networks**, pick yours, press
 **Join** and type the password. When the printer has joined, the window
-shows its address. A printer added before this version of the driver
-doesn't show the Utility tab; delete it in Printers & Scanners and add it
-again.
+shows its address. A printer added with an older version of the driver
+gets the Utility tab when the new version is installed.
 
 It opens from the printer's options rather than as a page of System
 Settings because that is where macOS offers a printer's own utility, and
@@ -177,6 +189,13 @@ printer is already on a network, `--host ADDRESS` uses its web server
 instead of USB. `hpjbig-wifi list` shows the HP printers on USB and their
 interfaces, and `hpjbig-wifi list --all` every USB device, which helps if
 something doesn't work.
+
+Printers differ in how they want the network's security spelled: the
+P1102w's own scan calls a network "WPA2", for example. `join` sends what
+the printer's scan said, as HP's tools do; if the printer turns that down,
+it tries the spelling of the printer's saved network, then "wpa" and
+"wpa2". If none is taken, it shows what the printer said about each.
+`-vv` shows every request and reply, with passwords hidden.
 
 ## Printer options
 

@@ -7,6 +7,11 @@ with the namespaced XML those printers return, sometimes chunked, and a
 "202 Accepted" before the first scan result.  Every PUT body is appended
 to LOG.  After a profile PUT the printer "joins" and reports an address.
 
+Like the P1102w's Marvell firmware, its scan calls a network "WPA2" but
+a profile that says so gets "400 Bad Request" (with a reason in the body);
+it takes "wpa".  The password "reject me please" is refused outright, and
+"wrong password!" is accepted but the printer never gets an address.
+
 usage: fake-ledm.py PORT LOG
 """
 import binascii
@@ -27,7 +32,7 @@ STATE = {"power": "off", "ssid": "", "ip": "0.0.0.0", "scans": 0}
 LOCK = threading.Lock()
 
 NETWORKS = [
-    ("Home Network", "wpa", 4, -48, 6),
+    ("Home Network", "WPA2", 4, -48, 6),
     ("Neighbour 2.4", "wpa", 2, -71, 11),
     ("Cafe Free WiFi", "none", 1, -80, 1),
 ]
@@ -59,7 +64,8 @@ def profile():
     return f'''<?xml version="1.0" encoding="UTF-8"?>
 <io:Profile {NS}>
  <io:AdapterProfile><io:WifiProfile><wifi:SSID>{hx(STATE["ssid"])}</wifi:SSID>
-  <wifi:CommunicationMode>infrastructure</wifi:CommunicationMode><wifi:EncryptionType>wpa</wifi:EncryptionType>
+  <wifi:CommunicationMode>infrastructure</wifi:CommunicationMode><wifi:EncryptionType>wpa</wifi:EncryptionType><wifi:AuthenticationMode>wpa</wifi:AuthenticationMode>
+  <io:KeyInfo><io:WpaPassPhraseInfo><wifi:PassPhrase>{hx("saved secret")}</wifi:PassPhrase></io:WpaPassPhraseInfo></io:KeyInfo>
  </io:WifiProfile></io:AdapterProfile>
  <io:NetworkProfile><io:IPv4Network><dd:IPAddress>{STATE["ip"]}</dd:IPAddress><dd:SubnetMask>255.255.255.0</dd:SubnetMask><dd:DefaultGateway>192.168.1.1</dd:DefaultGateway></io:IPv4Network></io:NetworkProfile>
 </io:Profile>'''
@@ -129,9 +135,17 @@ class H(BaseHTTPRequestHandler):
                 return self.send_xml(204, "")
             if self.path == "/IoMgmt/Adapters/Wifi0/Profiles/Active":
                 import re
+                e = re.search(r"<wifi:EncryptionType>([^<]*)<", body)
+                e = e.group(1) if e else ""
+                if e not in ("wpa", "wep", "none"):
+                    return self.send_xml(400, "<html><body><h1>400 Bad Request</h1>"
+                                         f"<p>Unsupported EncryptionType {e}</p></body></html>")
+                if hx("reject me please").lower() in body.lower():
+                    return self.send_xml(400, "<html><body><p>Invalid passphrase</p></body></html>")
                 m = re.search(r"<wifi:SSID>([0-9a-fA-F]*)</wifi:SSID>", body)
                 STATE["ssid"] = binascii.unhexlify(m.group(1)).decode() if m else ""
-                STATE["ip"] = "192.168.1.57"
+                wrong = hx("wrong password!").lower() in body.lower()
+                STATE["ip"] = "0.0.0.0" if wrong else "192.168.1.57"
                 return self.send_xml(204, "")
         self.send_xml(404, "")
 

@@ -36,6 +36,21 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(wordOnly("wpa2\"><x>"), "wpa2")
     }
 
+    func testJoinSpellings() {
+        func pairs(_ c: [(encryption: String, auth: String)]) -> [String] { c.map { "\($0.encryption)/\($0.auth)" } }
+        XCTAssertEqual(pairs(joinCandidates(scanned: "WPA2", saved: ("wpa", "wpa"))), ["WPA2/WPA2", "wpa/wpa", "wpa2/wpa2"])
+        XCTAssertEqual(pairs(joinCandidates(scanned: "WPA_PSK", saved: ("WPA2", "wpa2Psk"))),
+                       ["WPA_PSK/WPA_PSK", "WPA2/wpa2Psk", "wpa/wpa", "wpa2/wpa2"])
+        XCTAssertEqual(pairs(joinCandidates(scanned: "wpa", saved: nil)), ["wpa/wpa", "wpa2/wpa2"])
+        XCTAssertEqual(pairs(joinCandidates(scanned: "none", saved: ("wpa", "wpa"))), ["none/open"])
+        XCTAssertEqual(pairs(joinCandidates(scanned: "WEP", saved: ("wpa", "wpa"))), ["WEP/WEP", "wep/wep"])
+        XCTAssertEqual(securityKind("Open"), .open)
+        XCTAssertEqual(redactSecrets("<a><wifi:PassPhrase>6162</wifi:PassPhrase><b:WepKey/><c:Ssid>41</c:Ssid></a>"),
+                       "<a><wifi:PassPhrase>(hidden)</wifi:PassPhrase><b:WepKey/><c:Ssid>41</c:Ssid></a>")
+        XCTAssertEqual(replyReason(Array("<html><body><h1>400 Bad\r\nRequest</h1><p>bad EncryptionType</p></body></html>".utf8)),
+                       "400 Bad Request bad EncryptionType")
+    }
+
     func testXML() {
         let b = Array("<a:List><a:Item><n:Name> Wifi0 </n:Name></a:Item><a:Item><n:Name>Eth</n:Name><e/></a:Item></a:List>".utf8)
         var p = 0

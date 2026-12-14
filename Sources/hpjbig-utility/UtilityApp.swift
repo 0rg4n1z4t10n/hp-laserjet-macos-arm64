@@ -99,7 +99,8 @@ struct ContentView: View {
         GroupBox("Printer") {
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Connected through", value: model.printer.isEmpty ? "—" : model.printer)
-                LabeledContent("Wi-Fi network", value: model.currentNetwork.isEmpty ? "None" : model.currentNetwork)
+                LabeledContent("Wi-Fi network", value: model.currentNetwork.isEmpty ? "None"
+                    : model.currentAddress.isEmpty ? "\(model.currentNetwork) (saved, not connected)" : model.currentNetwork)
                 LabeledContent("Address on Wi-Fi", value: model.currentAddress.isEmpty ? "None" : model.currentAddress)
                 if !model.adapterPower.isEmpty && model.adapterPower.lowercased() != "on" {
                     LabeledContent("Wi-Fi radio", value: "Off (it's turned on when you look for networks)")

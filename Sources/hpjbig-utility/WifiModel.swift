@@ -16,15 +16,14 @@ struct NetworkRow: Identifiable, Hashable {
     var mode: String
 
     var securityLabel: String {
-        switch security.lowercased() {
-        case "none": return "Open"
-        case "wep": return "WEP"
-        case "wpa": return "WPA/WPA2"
-        case "": return "Unknown"
-        default: return security
+        if security.isEmpty { return "Unknown" }
+        switch securityKind(security) {
+        case .open: return "Open"
+        case .wep: return "WEP"
+        case .wpa: return security.lowercased() == "wpa" ? "WPA/WPA2" : security.uppercased().replacingOccurrences(of: "_", with: " ")
         }
     }
-    var needsPassword: Bool { security.lowercased() != "none" }
+    var needsPassword: Bool { securityKind(security) != .open }
 }
 
 enum Connection: String, CaseIterable, Identifiable {
@@ -151,10 +150,10 @@ final class WifiModel: ObservableObject {
     /// Checks a password before anything is sent.  Nil when it is fine.
     static func passwordProblem(_ password: String, security: String) -> String? {
         let l = password.utf8.count
-        switch security.lowercased() {
-        case "none": return nil
-        case "wep": return l == 0 ? "Type the network's password." : nil
-        default: return l < 8 || l > 63 ? "A WPA password has 8 to 63 characters." : nil
+        switch securityKind(security) {
+        case .open: return nil
+        case .wep: return l == 0 ? "Type the network's password." : nil
+        case .wpa: return l < 8 || l > 63 ? "A WPA password has 8 to 63 characters." : nil
         }
     }
 
@@ -163,17 +162,17 @@ final class WifiModel: ObservableObject {
     func join(ssid: String, security: String, mode: String, password: String, wait: Int = 90) {
         var enc = wordOnly(String(security.prefix(31)))
         if enc.isEmpty { enc = "wpa" }
-        let xml = enc.lowercased() == "none"
-            ? LEDMClient.profileXML(ssid: ssid, mode: mode.isEmpty ? "infrastructure" : mode,
-                                    encryption: "none", password: nil)
-            : LEDMClient.profileXML(ssid: ssid, mode: mode.isEmpty ? "infrastructure" : mode,
-                                    encryption: enc, password: password)
+        let open = securityKind(enc) == .open
+        let m = mode.isEmpty ? "infrastructure" : mode
         joined = nil
         run("Sending the settings for “\(ssid)”…", { c, ad -> String? in
             if ad.power.lowercased() != "on" { c.setPower(ad, "on") }
-            let r = c.http("PUT", "\(ledmAdapters)/\(ad.name)/Profiles/Active", xml: xml, timeout: 60)
-            if r.code != 200 && r.code != 204 {
-                throw Failure(description: "The printer refused the network settings (HTTP \(r.code)).")
+            let attempts = c.join(ad, ssid: ssid, mode: m, security: enc, password: open ? nil : password)
+            guard let last = attempts.last, last.code == 200 || last.code == 204 else {
+                let why = attempts.map { t in
+                    "\(t.encryption): HTTP \(t.code)" + (t.reason.isEmpty ? "" : " (\(t.reason))")
+                }.joined(separator: "; ")
+                throw Failure(description: "The printer refused the network settings (\(why)). Check the password.")
             }
             DispatchQueue.main.async { self.busy = "The printer is joining “\(ssid)”…" }
             var t = 0
