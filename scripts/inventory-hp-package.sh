@@ -189,6 +189,27 @@ find "$X" -type f \( -name rasterToHPZJS -o -name commandToHPZJS -o -name raster
         | sort -u | head -80 | sed 's/^/      /'
     echo "      (linked: $(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}' | xargs -n1 basename 2>/dev/null | tr '\n' ' '))"
 done
+echo "-- which printer status codes HP's filters turned into which printer states"
+echo "   (only the functions that decide it; the status words and PJL codes are"
+echo "   all that matters, to report the same states in Print Center)"
+find "$X" -type f \( -name rasterToHPZJS -o -name commandToHPZJS -o -name rastertozjs \) | sort | while IFS= read -r f; do
+    a=x86_64
+    lipo -archs "$f" 2>/dev/null | grep -qw x86_64 || a=$(lipo -archs "$f" 2>/dev/null | awk '{print $1}')
+    echo "   ${f#"$X"/} ($a):"
+    echo "      symbols:"
+    nm -arch "$a" "$f" 2>/dev/null | LC_ALL=C grep -iE 'status|tracker|reader|state|ustatus|condition|error' | awk '{print $NF}' | sort -u | head -80 | sed 's/^/         /'
+    otool -arch "$a" -tvV "$f" 2>/dev/null | awk '
+        /^[^ \t0-9][^\t]*:$/ { flush(); name=$0; n=0; hit=(name ~ /StatusTracker|[Rr]eader|[Ss]tatus|[Cc]ondition|[Ss]tate/); next }
+        { if (n < 700) buf[n++]=$0; if ($0 ~ /media-|toner|door|cover|USTATUS DEVICE code|INFO STATUS code|STATE:|offline/) hit=1 }
+        function flush(   i) { if (hit && name != "" && shown < 14) { shown++; print "      " name; for (i=0;i<n;i++) print "        " buf[i] } name=""; n=0; hit=0 }
+        END { flush() }' | head -4000
+    # Stripped programs have few function names: show the code just before
+    # and after each place that uses a status word as well.
+    otool -arch "$a" -tvV "$f" 2>/dev/null > "$WORK/dis.txt"
+    echo "      around each use of a status word:"
+    awk 'NR==FNR { if ($0 ~ /media-|toner|door|cover|USTATUS DEVICE code|INFO STATUS code|STATE: none|offline/) { for (i=FNR-160;i<=FNR+40;i++) want[i]=1 } next }
+         (FNR in want) { if (FNR != last+1) print "        ----"; print "        " $0; last=FNR }' "$WORK/dis.txt" "$WORK/dis.txt" | head -3000
+done
 echo "-- the P1100 utility: how it finds the printer and sets up Wi-Fi:"
 find "$X" -type d -name 'HP LaserJet Professional Utility.app' | while IFS= read -r a; do
     /usr/libexec/PlistBuddy -c Print "$a/Contents/Info.plist" 2>/dev/null | head -40 | sed 's/^/   /'
