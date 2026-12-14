@@ -602,6 +602,7 @@ struct sig { uint64_t handler, tramp, mask, flags; };
 static struct sig sigs[32];
 
 static uint64_t gs_base;
+static int warned_workq;
 
 static bool str_eq(uint64_t gaddr, const char *s) { return gaddr && strcmp((const char *)(uintptr_t)gaddr, s) == 0; }
 
@@ -1005,9 +1006,21 @@ static void hook_syscall(uc_engine *u, void *user)
             pthread_reg.wqthread = a[1];
             r0 = 0x4000009f;                    /* the features the kernel reports */
             break;
-        case 360:                               /* bsdthread_create: not yet */
         case 367:                               /* workq_open */
-        case 368:                               /* workq_kernreturn */
+            break;
+        case 368:                               /* workq_kernreturn(op, item, affinity, prio) */
+            switch (a[0]) {
+            case 0x10: case 0x80: case 0x200: case 0x400:
+                break;                          /* NEWSPISUPP, SET_EVENT_MANAGER_PRIORITY, SHOULD_NARROW (no), SETUP_DISPATCH */
+            case 0x20: case 0x30:               /* QUEUE_REQTHREADS(2): work for a thread pool */
+                if (!warned_workq++)
+                    fprintf(stderr, "hpv1-x86: the program queued work for a thread pool, which isn't run yet\n");
+                break;
+            default:
+                err = true; r0 = ENOTSUP;
+            }
+            break;
+        case 360:                               /* bsdthread_create: not yet */
             fprintf(stderr, "hpv1-x86: the program wants a second thread (%s), which isn't supported yet\n", unix_name(num));
             err = true; r0 = ENOTSUP;
             break;

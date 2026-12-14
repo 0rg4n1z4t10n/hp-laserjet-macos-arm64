@@ -33,7 +33,7 @@ run() {     # run NAME TIMEOUT PROGRAM ARGS...: run it under hpv1-x86, keep a tr
     local rc=$?
     HPV1_X86_TRACE=1 limit "$secs" "$B/hpv1-x86" "$@" > /dev/null 2> "$B/$name.trace" < /dev/null
     echo "exit $rc in $((SECONDS - t0)) s (twice, once traced); stdout:"
-    head -c 3000 "$B/$name.out"; echo
+    head -c 3000 "$B/$name.out" | LC_ALL=C tr -c '[:print:]\n' '.'; echo
     echo "-- stderr:"; tail -c 3000 "$B/$name.err"; echo
     echo "-- last system calls:"; grep -v "^  " "$B/$name.trace" | tail -25
     echo "-- system calls by name:"; sed -n 's/^hpv1-x86: \([a-z_0-9]*\)(.*/\1/p' "$B/$name.trace" | sort | uniq -c | sort -rn | head -40 | tr '\n' ' '; echo
@@ -56,6 +56,12 @@ if [ -n "${HP_DMG:-}" ]; then
     P=$(find "$X" -maxdepth 2 -type d -name Payload | head -1)
     sudo ditto "$P/Library/Printers/hp" /Library/Printers/hp
     sudo chown -R root:wheel /Library/Printers/hp && sudo chmod -R go-w /Library/Printers/hp
+    # HP's printer file for the P1102w, to make a page for its filter
+    for f in "$P"/Library/Printers/PPDs/Contents/Resources/*.gz; do
+        if gzip -dc "$f" | grep -q '^\*ModelName:.*P1102w' && gzip -dc "$f" | grep -q rastertozjs; then
+            gzip -dc "$f" > "$B/p1102w.ppd"; echo "P1102w printer file: $(basename "$f")"; break
+        fi
+    done
     rm -rf "$X"
     ZJS=/Library/Printers/hp/laserjet/hplaserjetzjs.bundle/Contents/MacOS/rasterToHPZJS
     P1100=/Library/Printers/hp/laserjet/p1100_1560_1600series/hpRaster.bundle/Contents/MacOS/rastertozjs
@@ -66,6 +72,26 @@ if [ -n "${HP_DMG:-}" ]; then
     done
     run hp-rasterToHPZJS-usage 300 "$ZJS"
     run hp-rastertozjs-usage 300 "$P1100"
+
+    # A real page for the P1102w: HP's filter under Rosetta, then in hpv1-x86; the printer
+    # data must be the same byte for byte.
+    if [ -f "$B/p1102w.ppd" ]; then
+        cupsfilter -p "$B/p1102w.ppd" -m application/vnd.cups-raster -o media=Letter -o page-ranges=1 \
+            tests/testpage.pdf > "$B/p1102w.ras" 2> "$B/p1102w-raster.log" < /dev/null
+        ls -l "$B/p1102w.ras"
+        export PPD=$B/p1102w.ppd DEVICE_URI=file:///dev/null CONTENT_TYPE=application/vnd.cups-raster \
+            FINAL_CONTENT_TYPE=printer/hp PRINTER=test
+        t0=$SECONDS
+        limit 600 arch -x86_64 "$P1100" 1 test test 1 media=Letter "$B/p1102w.ras" \
+            > "$B/p1102w-rosetta.prn" 2> "$B/p1102w-rosetta.err" < /dev/null 3>&-
+        echo "Rosetta: exit $? in $((SECONDS - t0)) s, $(wc -c < "$B/p1102w-rosetta.prn") bytes"
+        run hp-p1102w-page 1200 "$P1100" 1 test test 1 media=Letter "$B/p1102w.ras"; rc=$?
+        a=$(shasum -a 256 < "$B/p1102w-rosetta.prn"); b=$(shasum -a 256 < "$B/hp-p1102w-page.out")
+        echo "Rosetta $a"; echo "hpv1-x86 $b ($(wc -c < "$B/hp-p1102w-page.out") bytes)"
+        if [ $rc = 0 ] && [ "$a" = "$b" ] && [ -s "$B/p1102w-rosetta.prn" ]; then echo "PASS: P1102w page same as Rosetta"
+        else echo "FAIL: P1102w page ($rc)"; FAILS=$((FAILS+1)); fi
+        unset PPD DEVICE_URI CONTENT_TYPE FINAL_CONTENT_TYPE PRINTER
+    fi
 fi
 echo "failures: $FAILS"
 exit $FAILS
