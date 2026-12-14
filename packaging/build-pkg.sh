@@ -15,7 +15,7 @@ mkdir -p "$P/filter" "$P/bin" "$P/libexec" "$P/firmware" \
 
 install -m 0755 $B/rastertohpjbig "$P/filter/"
 install -m 0755 $B/hpjbig-firmwared $B/arm2hpdl "$P/libexec/"
-install -m 0755 scripts/hpjbig-get-firmware packaging/hpjbig-uninstall "$P/bin/"
+install -m 0755 scripts/hpjbig-get-firmware packaging/hpjbig-uninstall $B/hpjbig-wifi "$P/bin/"
 install -m 0644 LICENSE "$P/LICENSE.txt"
 install -m 0644 README.md "$P/README.md"
 touch "$P/firmware/.keep"

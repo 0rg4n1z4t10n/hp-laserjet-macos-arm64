@@ -67,6 +67,28 @@ If you already have the firmware or Apple's package, use it instead of a
 download: `sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware --from FILE`
 (a `.dmg`, `.pkg`, `.dl` or `.img`).
 
+### P1102w Wi-Fi setup
+
+`hpjbig-wifi` sets up the P1102w's Wi-Fi from the Mac over the USB cable,
+like HP's old setup tools did. Connect the printer with USB, then in
+Terminal:
+
+```
+/Library/Printers/hpjbig/bin/hpjbig-wifi scan                 # networks the printer can see
+/Library/Printers/hpjbig/bin/hpjbig-wifi join "Network name"  # asks for the password
+/Library/Printers/hpjbig/bin/hpjbig-wifi status               # network and IP address
+```
+
+The printer only sees 2.4 GHz networks. Once it has an address, unplug USB
+and add it over Wi-Fi as in step 3 above. The printer's Wireless button also
+joins a router that supports WPS push-button setup.
+
+It talks to the printer's settings service (HP's "LEDM", HTTP and XML) on a
+vendor-specific USB interface, with the requests HPLIP uses on Linux. If the
+printer is already on a network, `--host ADDRESS` uses its web server
+instead of USB. `hpjbig-wifi list` shows the HP printers on USB and their
+interfaces, which helps if something doesn't work.
+
 ## Printer options
 
 Paper size (Letter, Legal, A4, A5, B5, Executive, envelopes), media type,
@@ -108,6 +130,10 @@ PDF ──► cgpdftoraster (Apple) ──► rastertohpjbig ──► usb / soc
   firmware helper, started by launchd when a P1005/P1006/P1007/P1008 appears
   on USB. It sends the firmware through the CUPS `usb` backend.
 - `scripts/hpjbig-get-firmware`: fetches the firmware from Apple's package.
+  HP keeps it there as `HP1005.acl`/`HP1006.acl` (a date, then the ARM
+  image), which `arm2hpdl` wraps for sending.
+- `src/hpjbig-wifi.c`: the Wi-Fi setup tool (IOKit USB, or TCP with
+  `--host`). `tests/fake-ledm.py` is a fake printer for its tests.
 
 ## Building and testing
 

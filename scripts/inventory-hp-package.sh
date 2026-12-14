@@ -97,6 +97,48 @@ find "$X" -type f \( -iname '*.acl' -o -iname '*.dl' \) | head -10 | while IFS= 
 done
 
 echo
+echo "== every PPD in the package, grouped by the raster filter it uses"
+# One line per PPD: filter<TAB>NickName<TAB>1284 MDL.  Then a count per filter.
+find "$X" -type f -path '*PPDs*' -print0 | while IFS= read -r -d '' p; do
+    { gzip -dc "$p" 2>/dev/null || cat "$p"; } > "$WORK/one.ppd"
+    nick=$(sed -n 's/^\*NickName: *"\(.*\)"/\1/p' "$WORK/one.ppd" | head -1)
+    lang=$(sed -n 's/^\*LanguageLevel: *"\(.*\)"/\1/p' "$WORK/one.ppd" | head -1)
+    flt=$(sed -n 's/^\*cupsFilter2\{0,1\}: *"\([^"]*\)".*/\1/p' "$WORK/one.ppd" \
+          | awk '$1 ~ /raster|postscript|pdf/ {print $1 ":" $NF}' | tr '\n' ' ')
+    [ -n "$flt" ] || flt="(none: PostScript printer)"
+    printf '%s\t%s\tLL%s\n' "$flt" "$nick" "$lang"
+done | sort > "$WORK/ppd-filters.txt"
+echo "PPDs: $(wc -l < "$WORK/ppd-filters.txt" | tr -d ' ')"
+echo "-- PPD count per filter:"
+cut -f1 "$WORK/ppd-filters.txt" | sort | uniq -c | sort -rn | head -60
+echo "-- models per non-PostScript filter:"
+grep -v '^(none' "$WORK/ppd-filters.txt" | awk -F'\t' '{print "   " $1 " | " $2}' | head -400
+
+echo
+echo "== filter programs and their architectures"
+find "$X" -type f -perm -u+x \( -path '*/MacOS/*' -o -path '*/filter/*' -o -path '*/libexec/*' \) \
+    \( -iname '*raster*' -o -iname '*command*' -o -iname '*filter*' -o -iname '*usb*' -o -iname '*backend*' \) \
+    | while IFS= read -r f; do
+        printf '   %-12s %s\n' "$(lipo -archs "$f" 2>/dev/null | tr ' ' ,)" "${f#"$X"/}"
+    done | sort -k2 | head -120
+
+echo
+echo "== applications and utilities in the package"
+find "$X" -type d -name '*.app' -not -path '*.app/*' | while IFS= read -r a; do
+    exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$a/Contents/Info.plist" 2>/dev/null)
+    id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$a/Contents/Info.plist" 2>/dev/null)
+    ver=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$a/Contents/Info.plist" 2>/dev/null)
+    archs=$(lipo -archs "$a/Contents/MacOS/$exe" 2>/dev/null | tr ' ' ,)
+    printf '   %-12s %-40s %s %s\n' "${archs:-?}" "${a#"$X"/}" "$id" "$ver"
+done
+echo "-- other bundles (plugins, PDEs, frameworks):"
+find "$X" -type d \( -name '*.plugin' -o -name '*.bundle' -o -name '*.framework' -o -name '*.kext' \) \
+    -not -path '*.app/*' -not -path '*.plugin/*' -not -path '*.bundle/*/*' | sed "s|^$X/|   |" | sort | head -80
+echo "-- launchd jobs and scripts:"
+find "$X" -path '*Launch*' -type f | sed "s|^$X/|   |"
+find "$X" -maxdepth 3 -path '*Scripts*' -type f | sed "s|^$X/|   |" | head -20
+
+echo
 echo "== firmware candidates"
 "$ROOT/scripts/hpjbig-get-firmware" --list --from "$X" --arm2hpdl "$ROOT/build/arm2hpdl" 2>&1 | head -60
 

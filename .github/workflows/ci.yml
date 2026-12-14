@@ -48,12 +48,14 @@ jobs:
       - name: Build universal binaries
         run: |
           make all decoders
-          for f in build/rastertohpjbig build/hpjbig-firmwared build/arm2hpdl; do
+          for f in build/rastertohpjbig build/hpjbig-firmwared build/arm2hpdl build/hpjbig-wifi; do
             echo "$f: $(lipo -archs "$f")"
           done
 
       - name: Tests (golden + filter on a cupsfilter raster)
-        run: FOO2ZJS_DIR="$RUNNER_TEMP/foo2zjs" ./tests/run-tests.sh
+        run: |
+          FOO2ZJS_DIR="$RUNNER_TEMP/foo2zjs" ./tests/run-tests.sh
+          ./tests/wifi-test.sh
 
       - name: Build installer
         run: make pkg
@@ -80,6 +82,13 @@ jobs:
           # No printer is attached here: a scan should find nothing and exit 0.
           sudo /Library/Printers/hpjbig/libexec/hpjbig-firmwared --scan
           tail -5 /Library/Logs/hpjbig-firmwared.log || true
+
+      - name: Wi-Fi tool on USB (no printer attached)
+        run: |
+          /Library/Printers/hpjbig/bin/hpjbig-wifi list | tee wifi-list.txt || true
+          grep -q 'No HP printer found on USB' wifi-list.txt
+          ! /Library/Printers/hpjbig/bin/hpjbig-wifi status 2> wifi-status.txt
+          grep -q 'no HP printer found on USB' wifi-status.txt
 
       - name: Uninstall
         run: |

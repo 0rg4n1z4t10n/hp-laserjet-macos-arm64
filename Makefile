@@ -17,7 +17,7 @@ JBIG = third_party/jbigkit/jbig.c third_party/jbigkit/jbig_ar.c
 TOOLS = third_party/foo2zjs-tools
 BUILD = build
 
-all: $(BUILD)/rastertohpjbig $(BUILD)/arm2hpdl
+all: $(BUILD)/rastertohpjbig $(BUILD)/arm2hpdl $(BUILD)/hpjbig-wifi
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -27,6 +27,14 @@ $(BUILD)/rastertohpjbig: src/rastertohpjbig.c $(JBIG) | $(BUILD)
 
 $(BUILD)/arm2hpdl: $(TOOLS)/arm2hpdl.c | $(BUILD)
 	$(CC) $(ARCHFLAGS) -O2 -w -o $@ $<
+
+ifeq ($(UNAME),Darwin)
+WIFILIBS = -framework IOKit -framework CoreFoundation
+else
+WIFILIBS =
+endif
+$(BUILD)/hpjbig-wifi: src/hpjbig-wifi.c | $(BUILD)
+	$(CC) $(ARCHFLAGS) $(CFLAGS) -o $@ $< $(WIFILIBS)
 
 ifeq ($(UNAME),Darwin)
 $(BUILD)/hpjbig-firmwared: src/hpjbig-firmwared.c | $(BUILD)
@@ -45,6 +53,7 @@ decoders: $(BUILD)/zjsdecode $(BUILD)/xqxdecode
 
 test: all decoders
 	./tests/run-tests.sh
+	./tests/wifi-test.sh
 
 pkg: all
 	./packaging/build-pkg.sh $(VERSION)
