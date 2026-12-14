@@ -1,5 +1,5 @@
 diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
-index 3d0bebd..3112eb3 100644
+index 3d0bebd..dfed83f 100644
 --- a/qemu/accel/tcg/cputlb.c
 +++ b/qemu/accel/tcg/cputlb.c
 @@ -1210,7 +1210,7 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
@@ -11,6 +11,38 @@ index 3d0bebd..3112eb3 100644
          tlb_set_dirty(cpu, mem_vaddr);
      }
  }
+@@ -2240,6 +2240,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+             uc->invalid_error = UC_ERR_WRITE_UNMAPPED;
+             // printf("***** Invalid memory write at " TARGET_FMT_lx "\n", addr);
+             cpu_exit(uc->cpu);
++            if (uc->nested_level > 0 && retaddr) cpu_loop_exit_restore(uc->cpu, retaddr);  /* hpv1-x86: stop now */
+             return;
+         } else {
+             uc->invalid_error = UC_ERR_OK;
+@@ -2259,6 +2260,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+             if (mr == NULL) {
+                 uc->invalid_error = UC_ERR_MAP;
+                 cpu_exit(uc->cpu);
++                if (uc->nested_level > 0 && retaddr) cpu_loop_exit_restore(uc->cpu, retaddr);  /* hpv1-x86: stop now */
+                 return;
+             }
+         }
+@@ -2305,6 +2307,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+             uc->invalid_error = UC_ERR_WRITE_PROT;
+             // printf("***** Invalid memory write (ro) at " TARGET_FMT_lx "\n", addr);
+             cpu_exit(uc->cpu);
++            if (uc->nested_level > 0 && retaddr) cpu_loop_exit_restore(uc->cpu, retaddr);  /* hpv1-x86: stop now */
+             return;
+         }
+     }
+@@ -2315,6 +2318,7 @@ store_helper(CPUArchState *env, target_ulong addr, uint64_t val,
+             uc->invalid_addr = paddr;
+             uc->invalid_error = UC_ERR_NOMEM;
+             cpu_exit(uc->cpu);
++            if (uc->nested_level > 0 && retaddr) cpu_loop_exit_restore(uc->cpu, retaddr);  /* hpv1-x86: stop now */
+             return;
+         }
+         /* refill tlb after CoW */
 diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
 index 71b6b2b..2e120fa 100644
 --- a/qemu/accel/tcg/translate-all.c
@@ -49,3 +81,61 @@ index 68c6567..49ffc67 100644
  static inline bool uc_mem_hook_installed(struct uc_struct *uc, hwaddr paddr)
  {
      if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_FETCH_UNMAPPED, paddr))
+diff --git a/qemu/tcg/tcg-op.c b/qemu/tcg/tcg-op.c
+index d0223ea..01d07fd 100644
+--- a/qemu/tcg/tcg-op.c
++++ b/qemu/tcg/tcg-op.c
+@@ -2917,7 +2917,7 @@ void tcg_gen_qemu_ld_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
+         }
+     }
+ 
+-    check_exit_request(tcg_ctx);
++    /* hpv1-x86: no per-access exit check; failed accesses exit from their slow path */
+ }
+ 
+ void tcg_gen_qemu_st_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg idx, MemOp memop)
+@@ -2952,7 +2952,7 @@ void tcg_gen_qemu_st_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
+         tcg_temp_free_i32(tcg_ctx, swap);
+     }
+ 
+-    check_exit_request(tcg_ctx);
++    /* hpv1-x86: no per-access exit check; failed accesses exit from their slow path */
+ }
+ 
+ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg idx, MemOp memop)
+@@ -2967,7 +2967,7 @@ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+         } else {
+             tcg_gen_movi_i32(tcg_ctx, TCGV_HIGH(tcg_ctx, val), 0);
+         }
+-        check_exit_request(tcg_ctx);
++        /* hpv1-x86: no per-access exit check; failed accesses exit from their slow path */
+         return;
+     }
+ #endif
+@@ -3009,7 +3009,7 @@ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+             g_assert_not_reached();
+         }
+     }
+-    check_exit_request(tcg_ctx);
++    /* hpv1-x86: no per-access exit check; failed accesses exit from their slow path */
+ }
+ 
+ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg idx, MemOp memop)
+@@ -3019,7 +3019,7 @@ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+ #if TCG_TARGET_REG_BITS == 32
+     if ((memop & MO_SIZE) < MO_64) {
+         tcg_gen_qemu_st_i32(tcg_ctx, TCGV_LOW(tcg_ctx, val), addr, idx, memop);
+-        check_exit_request(tcg_ctx);
++        /* hpv1-x86: no per-access exit check; failed accesses exit from their slow path */
+         return;
+     }
+ #endif
+@@ -3055,7 +3055,7 @@ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
+     if (swap) {
+         tcg_temp_free_i64(tcg_ctx, swap);
+     }
+-    check_exit_request(tcg_ctx);
++    /* hpv1-x86: no per-access exit check; failed accesses exit from their slow path */
+ }
+ 
+ static void tcg_gen_ext_i32(TCGContext *tcg_ctx, TCGv_i32 ret, TCGv_i32 val, MemOp opc)

@@ -12,7 +12,7 @@ UC_TAG=${UC_TAG:-2.1.4}
 if [ ! -f "$UC/lib/libunicorn.a" ]; then
     rm -rf "$B/uc-src" "$B/uc-build"
     git clone -q --depth 1 --branch "$UC_TAG" https://github.com/unicorn-engine/unicorn.git "$B/uc-src"
-    # let pages Intel code writes to go clean, so writes stop taking Unicorn's slow path
+    # faster memory access: written pages go clean, and no exit check after every load and store
     git -C "$B/uc-src" apply "$ROOT/v1/emu/unicorn-fast-writes.patch" || exit 1
     cmake -S "$B/uc-src" -B "$B/uc-build" -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=x86 \
         -DUNICORN_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$UC" > "$B/uc-cmake.log"
