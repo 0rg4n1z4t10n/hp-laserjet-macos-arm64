@@ -33,6 +33,7 @@
 #include <inttypes.h>
 #include <libproc.h>
 #include <limits.h>
+#include <mach-o/dyld.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
 #include <mach/mach.h>
@@ -470,13 +471,28 @@ static void *read_x86_slice(const char *path, size_t *len)
 static mach_vm_address_t resv_lo, resv_hi;
 static bool held_from_start;
 
-__attribute__((constructor(101))) static void hold_window(void)
+/* The linker ignores -image_base for this arm64 program, so the kernel puts it at
+   0x100000000 plus a random slide, and now and then that lands inside the window HP's
+   programs need. Then we start ourselves again (same process, new slide), a few times. */
+__attribute__((constructor(101))) static void hold_window(int argc, char **argv, char **envp, char **apple)
 {
     mach_vm_address_t a = 0x100000000ULL;
     if (mach_vm_allocate(mach_task_self(), &a, WINDOW_END - a, VM_FLAGS_FIXED) == KERN_SUCCESS) {
         mach_vm_protect(mach_task_self(), a, WINDOW_END - a, true, VM_PROT_NONE);
         resv_lo = a; resv_hi = WINDOW_END; held_from_start = true;
+        unsetenv("HPV1_X86_TRIES");
+        return;
     }
+    const char *t = getenv("HPV1_X86_TRIES");
+    int tries = t ? atoi(t) : 0;
+    char self[PATH_MAX];
+    uint32_t n = sizeof self;
+    if (tries >= 12 || _NSGetExecutablePath(self, &n) != 0) { unsetenv("HPV1_X86_TRIES"); return; }
+    char buf[16];
+    snprintf(buf, sizeof buf, "%d", tries + 1);
+    setenv("HPV1_X86_TRIES", buf, 1);
+    execv(self, argv);
+    unsetenv("HPV1_X86_TRIES");     /* exec failed: carry on, load_image says what is in the way */
 }
 
 static struct image load_image(const char *path, bool main_exe)
