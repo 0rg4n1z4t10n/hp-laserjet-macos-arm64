@@ -1,20 +1,34 @@
 #!/bin/sh
-# hpjbig driver: fix ownership (CUPS refuses filters that others can change)
-# start the P1005/P1006 firmware helper, and start getting the firmware
-# from Apple's HP package in the background (hpjbig.get-firmware).
+# hpjbig driver: fix ownership (CUPS refuses filters that others can change),
+# start the P1005/P1006 firmware helper, and get that firmware from Apple's
+# HP package now if it is missing or damaged (about 600 MB, once).
 # Printers already set up with an older hpjbig driver get the new PPD
 # (CUPS keeps its own copy of each printer's PPD), keeping their settings.
 P=/Library/Printers/hpjbig
-chown -R root:wheel "$P" /Library/LaunchDaemons/hpjbig.firmwared.plist /Library/LaunchDaemons/hpjbig.get-firmware.plist
+LOG=/Library/Logs/hpjbig-get-firmware.log
+
+# Older versions fetched the firmware with a launchd job that retried every
+# 6 hours; it is gone now.
+launchctl bootout system/hpjbig.get-firmware 2>/dev/null || true
+rm -f /Library/LaunchDaemons/hpjbig.get-firmware.plist
+
+chown -R root:wheel "$P" /Library/LaunchDaemons/hpjbig.firmwared.plist
 chmod 0755 "$P" "$P/filter" "$P/bin" "$P/libexec" "$P/firmware"
 chmod 0755 "$P/filter/rastertohpjbig" "$P/bin/"* "$P/libexec/"*
-chmod 0644 /Library/LaunchDaemons/hpjbig.firmwared.plist /Library/LaunchDaemons/hpjbig.get-firmware.plist
+chmod 0644 /Library/LaunchDaemons/hpjbig.firmwared.plist
 for f in /Library/Printers/PPDs/Contents/Resources/hpjbig-*.ppd.gz; do
     [ -e "$f" ] && chown root:wheel "$f" && chmod 0644 "$f"
 done
+
+# The firmware, while the installer waits.  Offline is not a failure: the
+# driver installs anyway and the log says how to get the firmware later.
+if "$P/bin/hpjbig-get-firmware" --quiet >> "$LOG" 2>&1; then
+    echo "hpjbig: printer firmware is in place"
+else
+    echo "hpjbig: no printer firmware yet (see $LOG); once online run: sudo $P/bin/hpjbig-get-firmware"
+fi
+
 launchctl bootstrap system /Library/LaunchDaemons/hpjbig.firmwared.plist 2>/dev/null \
     || launchctl kickstart -k system/hpjbig.firmwared 2>/dev/null || true
-launchctl bootstrap system /Library/LaunchDaemons/hpjbig.get-firmware.plist 2>/dev/null \
-    || launchctl kickstart system/hpjbig.get-firmware 2>/dev/null || true
 "$P/bin/hpjbig-update-queues" || true
 exit 0

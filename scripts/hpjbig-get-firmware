@@ -12,9 +12,10 @@
 # P1009) and sihpP1505.dl (P1505), from HP1005.acl, HP1006.acl and
 # HP1505.acl in Apple's package.
 #
-# The installer runs this once in the background (the hpjbig.get-firmware
-# launchd job), so the firmware is normally there before the printer is
-# first plugged in; run it by hand only to retry or to use a file you have.
+# The installer runs this while it installs, and only downloads when the
+# firmware is missing or damaged, so the firmware is there before the
+# printer is first plugged in.  If the Mac was offline then, run it by hand
+# (with sudo) once it is online, or to use a file you already have.
 #
 # Usage: sudo hpjbig-get-firmware [--from FILE] [--dest DIR] [--force] [--list]
 #   --from FILE  use a file you already have: Apple's HewlettPackardPrinterDrivers
@@ -23,7 +24,7 @@
 #   --dest DIR   install somewhere else (for testing)
 #   --force      replace firmware that is already installed
 #   --list       only list the firmware candidates found in the source
-#   --background as the launchd job runs it: silent when the firmware is
+#   --quiet      as the installer runs it: silent when the firmware is
 #                already installed, no progress bar
 set -euo pipefail
 
@@ -35,7 +36,7 @@ WANT="P1005 P1006 P1505"
 FROM=""
 FORCE=0
 LIST=0
-BACKGROUND=0
+QUIET=0
 
 log() { echo "hpjbig-get-firmware: $*" >&2; }
 die() { log "$*"; exit 1; }
@@ -46,7 +47,7 @@ while [ $# -gt 0 ]; do
         --dest) DEST=$2; shift 2 ;;
         --force) FORCE=1; shift ;;
         --list) LIST=1; shift ;;
-        --background) BACKGROUND=1; shift ;;
+        --quiet|--background) QUIET=1; shift ;;
         --arm2hpdl) ARM2HPDL=$2; shift 2 ;;
         -h|--help) sed -n '2,/^set -e/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $1" ;;
@@ -59,19 +60,31 @@ fi
 [ -x "$ARM2HPDL" ] || ARM2HPDL=$(dirname "$0")/arm2hpdl
 [ -x "$ARM2HPDL" ] || die "arm2hpdl not found"
 
+# valid_dl FILE: a firmware file ready to send (HP's download header and a
+# sensible size), so a damaged or half-written one is fetched again.
+valid_dl() {
+    local size magic
+    [ -s "$1" ] || return 1
+    size=$(wc -c < "$1" | tr -d ' ')
+    magic=$(head -c 2 "$1" | od -An -tx1 | tr -d ' \n')
+    [ "$magic" = "beef" ] && [ "$size" -gt 50000 ] && [ "$size" -lt 4000000 ]
+}
+all_valid() {
+    local m
+    for m in $WANT; do valid_dl "$DEST/sihp$m.dl" || return 1; done
+}
+
 if [ "$LIST" = 0 ] && [ "$FORCE" = 0 ]; then
-    missing=0
-    for m in $WANT; do [ -s "$DEST/sihp$m.dl" ] || missing=1; done
-    if [ $missing = 0 ]; then
-        [ "$BACKGROUND" = 1 ] || log "firmware already installed in $DEST (use --force to replace it)"
+    if all_valid; then
+        [ "$QUIET" = 1 ] || log "firmware already installed in $DEST (use --force to replace it)"
         exit 0
     fi
-    [ "$BACKGROUND" = 0 ] || log "$(date '+%Y-%m-%d %H:%M:%S') getting the printer firmware"
+    log "$(date '+%Y-%m-%d %H:%M:%S') getting the printer firmware"
 fi
 
-# One copy at a time: the installer's background job may be downloading
-# while someone runs this by hand.  The background job leaves it to the
-# copy already running; a copy run by hand waits for it to finish.
+# One copy at a time: the installer or the firmware helper may be
+# downloading while someone runs this by hand; a second copy waits for the
+# first to finish.
 LOCK=""
 if [ "$LIST" = 0 ]; then
     mkdir -p "$DEST"
@@ -79,7 +92,6 @@ if [ "$LIST" = 0 ]; then
     while ! mkdir "$DEST/.get-firmware.lock" 2>/dev/null; do
         other=$(cat "$DEST/.get-firmware.lock/pid" 2>/dev/null || true)
         if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
-            [ "$BACKGROUND" = 0 ] || exit 0
             [ $waited = 1 ] || log "another copy (process $other) is getting the firmware; waiting for it"
             waited=1
             sleep 5
@@ -90,9 +102,7 @@ if [ "$LIST" = 0 ]; then
     LOCK=$DEST/.get-firmware.lock
     echo $$ > "$LOCK/pid"
     if [ $waited = 1 ] && [ "$FORCE" = 0 ]; then
-        missing=0
-        for m in $WANT; do [ -s "$DEST/sihp$m.dl" ] || missing=1; done
-        if [ $missing = 0 ]; then
+        if all_valid; then
             rm -rf "$LOCK"
             log "firmware installed in $DEST"
             exit 0
@@ -135,10 +145,17 @@ open_dmg() { # open_dmg DMG
 
 SRC_DIR=""
 if [ -z "$FROM" ]; then
+    # Offline or Apple's server unreachable: say so within a minute rather
+    # than make the installer wait.
+    if ! curl -fsSIL --connect-timeout 20 --max-time 60 -o /dev/null "$DMG_URL"; then
+        die "can't reach Apple's server; once the Mac is online run: sudo $PREFIX/bin/hpjbig-get-firmware"
+    fi
     log "downloading Apple's HP Printer Drivers package (about 600 MB)"
-    progress=--progress-bar; [ "$BACKGROUND" = 0 ] || progress=-sS
-    curl -fL --retry 3 "$progress" -o "$WORK/hp.dmg" "$DMG_URL" \
-        || die "download failed"
+    progress=--progress-bar; [ "$QUIET" = 0 ] || progress=-sS
+    # A download that stalls for 2 minutes gives up instead of hanging.
+    curl -fL --retry 3 --connect-timeout 20 --speed-limit 1024 --speed-time 120 \
+        "$progress" -o "$WORK/hp.dmg" "$DMG_URL" \
+        || die "download failed; run again: sudo $PREFIX/bin/hpjbig-get-firmware"
     open_dmg "$WORK/hp.dmg"
     rm -f "$WORK/hp.dmg"
     SRC_DIR=$WORK/x
@@ -182,10 +199,7 @@ to_dl() {
         tail -c +9 "$raw" > "$raw.elf" && mv "$raw.elf" "$raw"
     fi
     "$ARM2HPDL" "$raw" > "$out" 2>/dev/null || return 1
-    local size magic
-    size=$(wc -c < "$out" | tr -d ' ')
-    magic=$(head -c 2 "$out" | od -An -tx1 | tr -d ' \n')
-    [ "$magic" = "beef" ] && [ "$size" -gt 50000 ] && [ "$size" -lt 4000000 ]
+    valid_dl "$out"
 }
 
 mkdir -p "$DEST"

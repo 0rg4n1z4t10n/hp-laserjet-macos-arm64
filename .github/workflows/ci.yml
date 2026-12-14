@@ -61,7 +61,30 @@ jobs:
 
       - name: Install
         run: |
+          # As if upgrading from a version with the old retrying firmware
+          # job: the installer must stop it and delete it.
+          sudo tee /Library/LaunchDaemons/hpjbig.get-firmware.plist > /dev/null <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>Label</key><string>hpjbig.get-firmware</string>
+          <key>ProgramArguments</key><array><string>/bin/sleep</string><string>3600</string></array>
+          <key>RunAtLoad</key><true/>
+          </dict></plist>
+          PLIST
+          sudo launchctl bootstrap system /Library/LaunchDaemons/hpjbig.get-firmware.plist
+          sudo launchctl print system/hpjbig.get-firmware > /dev/null
           sudo installer -pkg dist/*.pkg -target /
+          if [ -e /Library/LaunchDaemons/hpjbig.get-firmware.plist ] \
+              || sudo launchctl print system/hpjbig.get-firmware > /dev/null 2>&1; then
+            echo "the old firmware job is still there"; exit 1
+          fi
+          # The installer got the firmware while it ran.
+          sudo cat /Library/Logs/hpjbig-get-firmware.log
+          for m in P1005 P1006 P1505; do
+            f=/Library/Printers/hpjbig/firmware/sihp$m.dl
+            [ "$(head -c 2 "$f" | od -An -tx1 | tr -d ' \n')" = beef ] || { echo "no $m firmware"; exit 1; }
+          done
           ls -lR /Library/Printers/hpjbig /Library/Printers/PPDs/Contents/Resources/hpjbig-*
           # The installed programs are the Swift ones, for both kinds of Mac.
           for f in filter/rastertohpjbig filter/commandtohpjbig libexec/hpjbig-firmwared libexec/arm2hpdl bin/hpjbig-wifi; do
@@ -70,7 +93,6 @@ jobs:
             otool -L "$p" | grep -q libswiftCore || { echo "$f is not the Swift build"; exit 1; }
           done
           sudo launchctl print system/hpjbig.firmwared | head -25
-          sudo launchctl print system/hpjbig.get-firmware | head -25
           # The Wi-Fi app, and the PPDs that open it from Printers & Scanners.
           app="/Library/Printers/hpjbig/hpjbig Printer Utility.app"
           plutil -lint "$app/Contents/Info.plist"
@@ -96,6 +118,9 @@ jobs:
           sudo lpadmin -p hpjbig_old -E -v socket://127.0.0.1:9 -P "$RUNNER_TEMP/old.ppd"
           sudo /Library/Printers/hpjbig/bin/hpjbig-update-queues -n
           sudo installer -pkg dist/*.pkg -target / 2>&1 | tail -3
+          # The firmware was already there: no second download.
+          n=$(grep -c "getting the printer firmware" /Library/Logs/hpjbig-get-firmware.log)
+          [ "$n" = 1 ] || { echo "the reinstall downloaded the firmware again ($n)"; exit 1; }
           sudo cat /etc/cups/ppd/hpjbig_old.ppd > now.ppd
           grep "^\*FileVersion: \"$VERSION\"" now.ppd
           grep '^\*cupsCommands: "ReportLevels"' now.ppd

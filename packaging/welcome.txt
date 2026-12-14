@@ -5,10 +5,11 @@ This installs a native Apple Silicon (and Intel) driver for these HP printers:
 
 It adds a CUPS filter and printer descriptions under /Library/Printers, and a
 small helper that sends the P1005/P1006 their firmware each time they are
-switched on. That firmware belongs to HP and is not included: the helper
-downloads Apple's own HP printer driver package from Apple's servers the
-first time it is needed and copies the firmware out of it. To do that now,
-run in Terminal:
+switched on. That firmware belongs to HP and is not included: while it
+installs, the installer downloads Apple's own HP printer driver package from
+Apple's servers (about 600 MB, only if the firmware isn't there yet) and
+copies the firmware out of it. If this Mac is offline, the driver still
+installs; once it is online, run in Terminal:
 
   sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware
 

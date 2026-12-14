@@ -34,7 +34,7 @@ plutil -lint "$APP/Contents/Info.plist"
 # Ad-hoc signature over the whole bundle (Apple silicon runs nothing unsigned).
 codesign --force --sign - --timestamp=none "$APP"
 codesign --verify --strict "$APP"
-install -m 0644 packaging/hpjbig.firmwared.plist packaging/hpjbig.get-firmware.plist "$STAGE/Library/LaunchDaemons/"
+install -m 0644 packaging/hpjbig.firmwared.plist "$STAGE/Library/LaunchDaemons/"
 
 python3 -I scripts/gen-ppds.py "$VERSION" "$B/ppd"
 for f in "$B"/ppd/*.ppd; do

@@ -130,20 +130,24 @@ sudo /Library/Printers/hpjbig/bin/hpjbig-update-queues -n
 These printers forget their firmware when switched off, and the computer has
 to send it each time they're switched on. The firmware belongs to HP and
 isn't part of this project. The driver gets it from Apple's own copy of the
-HP drivers: right after installing, the installer starts a background job
-that downloads Apple's package (about 600 MB) from Apple's servers, checks
-that Apple signed it, copies out only the firmware and deletes the rest.
-Its log is `/Library/Logs/hpjbig-get-firmware.log`. If the Mac was offline,
-it tries again every 6 hours until it has the firmware, and after that it
-does nothing. To get it straight away by hand instead:
+HP drivers: while it installs, the installer downloads Apple's package
+(about 600 MB) from Apple's servers, checks that Apple signed it, copies out
+only the firmware and deletes the rest, so the installer takes a few
+minutes longer the first time. It only downloads when the firmware is
+missing or damaged, so reinstalling or updating the driver doesn't download
+it again. Its log is `/Library/Logs/hpjbig-get-firmware.log`.
+
+If the Mac was offline, the driver still installs and the log says so.
+Nothing retries in the background; once the Mac is online, run:
 
 ```
 sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware
 ```
 
-After that a small background helper sends the firmware whenever the
-printer is plugged in or switched on; its log is
-`/Library/Logs/hpjbig-firmwared.log`. If the helper misses it, the filter
+A small background helper sends the firmware whenever the printer is
+plugged in or switched on; its log is `/Library/Logs/hpjbig-firmwared.log`.
+If the firmware is still missing when such a printer is plugged in, the
+helper tries that download once by itself. If the helper misses it, the filter
 also sends the firmware at the start of a job when the printer reports that
 it has none (printer option **Send Firmware When Needed: Automatic**).
 
