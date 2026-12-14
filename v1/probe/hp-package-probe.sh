@@ -80,6 +80,10 @@ log "where the package installs files (top folders, file counts)"
 (cd "$P" && find . -type f | awk -F/ '{ d=$2"/"$3; if (NF>4) d=d"/"$4; print d }' | sort | uniq -c | sort -rn | head -30)
 echo "-- files outside /Library (macOS protects most of these now):"
 (cd "$P" && find . -type f -not -path './Library/*' | sed 's|^\.||')
+echo "-- the package's install checks (which Macs and macOS versions it accepts):"
+for d in "$X"/Distribution "$X"/*/Distribution; do
+    [ -f "$d" ] && grep -n -iE 'allowed-os|os-version|installation-check|volume-check|hostArchitectures|ProductVersion|compareVersions|arch|return false' "$d" | head -30 | sed 's/^/   /'
+done
 echo "-- package scripts:"
 for s in "$X"/*/Scripts/*; do [ -f "$s" ] && { echo "   -- $(basename "$s"):"; head -60 "$s" | sed 's/^/      /'; }; done
 
@@ -211,7 +215,8 @@ while IFS=$'\t' read -r name nick; do
     kill $lpid 2>/dev/null; wait $lpid 2>/dev/null
     size=$(wc -c < "$cap" | tr -d ' ')
     lang=$(LC_ALL=C grep -a -o -m1 -E 'JZJZ|,XQX|ENTER LANGUAGE ?= ?[A-Z0-9]+|%!PS|PCLm|\x1bE|\x1b%-12345X' "$cap" | head -1 | tr -cd '[:print:]')
-    echo "-- $name ($(basename "$ppd")): $size bytes to the printer in $(( $(date +%s) - t0 )) s${left:+, $left job(s) left and cancelled}; starts like: ${lang:-?}"
+    sum=$(shasum -a 256 "$cap" | cut -c1-16)
+    echo "-- $name ($(basename "$ppd")): $size bytes (sha256 $sum) to the printer in $(( $(date +%s) - t0 )) s${left:+, $left job(s) left and cancelled}; starts like: ${lang:-?}"
     flt=$(sed -n 's/^\*cupsFilter2\{0,1\}: *"\([^"]*\)".*/\1/p' <({ gzip -dc "$ppd" 2>/dev/null || cat "$ppd"; }) | tr '\n' ';')
     echo "   filters: $flt"
     lpstat -l -p "$q" 2>/dev/null | sed -n '1,4p' | sed 's/^/   /'
