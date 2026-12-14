@@ -117,32 +117,68 @@ def main():
         if px is None or py is None or n < len(per) and n < sum(per.values()) * 0.8:
             print("probe %s: no single repeating tile; not an ordered dither" % label)
             continue
-        # Dot state for each tile position at each level.
-        on = np.zeros((256, py, px), np.int16) - 1
+        # Work in 600 dpi cells, in sheet coordinates.  With 2 bits per
+        # cell (bpp 2) a cell's value is 0..3: left dot is the high bit.
+        cpd = 2 if dpi_x == 1200 else 1             # dots per cell across
+        rx, ry = lay.get("raster_on_page", [0, 0])
+        sheet_x0 = int(round(rx * sx - ox))         # sheet dot of image x=0
+        sheet_y0 = int(round(ry * sy - oy))
+        if px % cpd or sheet_x0 % cpd:
+            print("probe %s: tile is not whole cells; cannot tabulate" % label)
+            continue
+        tw, th = px // cpd, py
+        val = np.full((256, th, tw), -1, np.int16)
         for k, (X0, Y0, sub) in subs.items():
             h, w = sub.shape
-            if h < py or w < px:
+            if (X0 + sheet_x0) % cpd:                  # start on a cell edge
+                X0 += 1
+                sub = sub[:, 1:]
+                w -= 1
+            if h < th or w < px:
                 continue
-            ys = (Y0 + np.arange(py)) % py
-            xs = (X0 + np.arange(px)) % px
-            tile = np.zeros((py, px), np.int16)
-            tile[np.ix_(ys, xs)] = sub[:py, :px]
-            on[k] = tile
-        thr = np.full((py, px), 256, np.int32)
+            blk = sub[:th, :px].astype(np.int16)
+            if cpd == 2:
+                cells = blk[:, 0::2] * 2 + blk[:, 1::2]
+            else:
+                cells = blk * 3
+            cy = (Y0 + sheet_y0 + np.arange(th)) % th
+            cx = ((X0 + sheet_x0) // cpd + np.arange(tw)) % tw
+            t = np.zeros((th, tw), np.int16)
+            t[np.ix_(cy, cx)] = cells
+            # Check the whole patch repeats this tile.
+            reps = np.tile(blk, (h // th + 1, w // px + 1))[:h, :w]
+            if not np.array_equal(reps, sub.astype(np.int16)):
+                print("probe %s: level %d does not repeat the tile" % (label, k))
+            val[k] = t
+        steps = (1, 2, 3) if cpd == 2 else (3,)
+        thr = np.full((th, tw, len(steps)), 256, np.int32)
         bad = 0
-        for y in range(py):
-            for x in range(px):
-                col = on[:, y, x]
-                seen = [k for k in range(256) if col[k] == 1]
-                t = min(seen) if seen else 256
-                thr[y, x] = t
-                bad += sum(1 for k in range(t, 256) if col[k] == 0)
-        print("probe %s: ordered dither, tile %d x %d dots (origin at the image's top left); "
-              "dots that break the threshold rule: %d" % (label, px, py, bad))
-        print("probe %s: threshold = lowest ink level that inks the dot (hex, 256 = never)" % label)
-        for y in range(py):
-            print("probe %s thr %3d: %s" % (label, y, " ".join(
-                "%02x" % v if v < 256 else "--" for v in thr[y])))
-
+        for y in range(th):
+            for x in range(tw):
+                col = val[:, y, x]
+                for n, st in enumerate(steps):
+                    seen = [k for k in range(256) if col[k] >= st]
+                    thr[y, x, n] = min(seen) if seen else 256
+                prev = 0
+                for k in range(256):
+                    if col[k] < 0:
+                        continue
+                    if col[k] < prev:
+                        bad += 1
+                    prev = max(prev, col[k])
+                # Values must step 0,1,2,3 (or 0,3): a cell that jumps from
+                # 1 (right dot) to 2 (left dot) is fine as long as it grows.
+        print("probe %s: ordered dither, tile %d x %d cells of 600 dpi (%d dots each), "
+              "sheet origin; levels where a cell's value drops: %d"
+              % (label, tw, th, cpd, bad))
+        seq = Counter()
+        for y in range(th):
+            for x in range(tw):
+                seq[tuple(sorted(set(int(v) for v in val[:, y, x] if v >= 0)))] += 1
+        print("probe %s: cell values seen: %s" % (label, dict(seq)))
+        print("probe %s: thresholds = lowest ink level giving value 1, 2, 3 (hex; 100 = never)" % label)
+        for y in range(th):
+            print("probe %s thr %2d: %s" % (label, y, " ".join(
+                ".".join("%02x" % v if v < 256 else "--" for v in thr[y, x]) for x in range(tw))))
 
 main()

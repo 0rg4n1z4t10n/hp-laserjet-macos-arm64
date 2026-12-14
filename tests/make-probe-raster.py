@@ -36,6 +36,20 @@ def u32(off):
 width, height = u32(372), u32(376)
 bpc, bpp, bpl, cs = u32(384), u32(388), u32(392), u32(400)
 xres, yres = u32(276), u32(280)
+page_w, page_h = u32(352), u32(356)                   # points
+ibb = [u32(284 + 4 * i) for i in range(4)]            # points
+margins = [u32(312), u32(316)]
+# Where the raster's top left corner is on the sheet, in raster pixels, as
+# rastertohpjbig works it out: a raster smaller than the sheet covers the
+# imageable area.
+off_x = off_y = 0
+rw, rh = width * 72.0 / xres, height * 72.0 / yres
+if page_w > 0 and page_h > 0 and (rw < page_w - 1.0 or rh < page_h - 1.0):
+    if ibb[3] > ibb[1]:
+        left, top = ibb[0], page_h - ibb[3]
+    else:
+        left, top = margins[0], max(page_h - rh - margins[1], 0)
+    off_x, off_y = int(left * xres / 72.0 + 0.5), int(top * yres / 72.0 + 0.5)
 if bpp != 8 or bpc != 8:
     sys.exit("probe needs an 8-bit gray raster, got %d bits per pixel" % bpp)
 # Header size: v3 has the full 1796-byte header; v1 has 420 bytes.
@@ -91,6 +105,7 @@ with open(dst, "wb") as f:
             f.write(bytes([byte_for_ink(0)]) * (bpl - width))
 json.dump({"width": width, "height": height, "xres": xres, "yres": yres,
            "colorspace": cs, "frame": [fx0, fy0, fx1, fy1],
+           "page_pt": [page_w, page_h], "raster_on_page": [off_x, off_y],
            "patches": patches}, open(layout_path, "w"))
-print("probe raster %dx%d at %dx%d dpi, color space %d, patches %dx%d"
-      % (width, height, xres, yres, cs, pw, ph))
+print("probe raster %dx%d at %dx%d dpi, color space %d, patches %dx%d, "
+      "raster at %d,%d on the sheet" % (width, height, xres, yres, cs, pw, ph, off_x, off_y))
