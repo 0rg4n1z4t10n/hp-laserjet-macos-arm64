@@ -1,0 +1,1129 @@
+/*
+ * hpv1-x86: run an Intel (x86_64) macOS program on Apple silicon, without
+ * Rosetta.
+ *
+ *     hpv1-x86 [-t] PROGRAM [ARG...]
+ *
+ * The program runs the way macOS itself would start it: we load it and the
+ * Intel half of /usr/lib/dyld into memory, and dyld then loads every library
+ * the program needs from the Intel system library cache that macOS keeps on
+ * disk (and from the program's own frameworks).  Nothing from Apple or HP is
+ * copied or shipped with this program; it uses the files already on the Mac.
+ *
+ * The Intel instructions run in Unicorn (an x86_64 CPU emulator).  Intel
+ * programs talk to the kernel through system calls; we pass those to the
+ * macOS kernel, which takes the same calls from Apple silicon programs, with
+ * the same numbers and the same 64-bit structures.  Memory is shared: the
+ * Intel code sees our own address space at the same addresses, so pointers
+ * passed to the kernel need no translation.  The few things that differ
+ * between an Intel Mac and this one are handled here:
+ *   - page size: Intel programs expect 4 KB pages, Apple silicon has 16 KB;
+ *   - the "commpage", a page of system data at a fixed Intel address;
+ *   - questions about the CPU (sysctl, cpuid, the timebase);
+ *   - signals and threads, which carry CPU state.
+ *
+ * -t (or HPV1_X86_TRACE=1) logs every system call to stderr.
+ *
+ * Copyright (C) 2026  hp-laserjet-macos-arm64 contributors.
+ * GPL-2.0-or-later (Unicorn is GPL-2.0).
+ */
+#define _DARWIN_C_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <mach-o/fat.h>
+#include <mach-o/loader.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <time.h>
+#include <unistd.h>
+#include <unicorn/unicorn.h>
+
+extern char **environ;
+
+/* ---------- logging ---------- */
+
+static int trace;
+
+static void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+static void die(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("hpv1-x86: ", stderr);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+    exit(127);
+}
+
+#define TRACE(...) do { if (trace) fprintf(stderr, "hpv1-x86: " __VA_ARGS__); } while (0)
+
+/* ---------- pages ---------- */
+
+#define GPAGE 0x1000ULL                 /* guest (Intel) page */
+static uint64_t HPAGE;                  /* host page, 16 KB on Apple silicon */
+#define DOWN(x, p) ((x) & ~((p) - 1))
+#define UP(x, p) (((x) + (p) - 1) & ~((p) - 1))
+
+/*
+ * What the Intel code believes each 4 KB page's protection is.  The host can
+ * only protect 16 KB pages, so a host page gets the union of its four guest
+ * pages (without execute: the host never runs Intel code).  Two-level table
+ * over the 47-bit user address space.
+ */
+#define PROT_UNSET 0x80
+static uint8_t *gprot_l1[1 << 17];      /* 2^35 pages / 2^18 per leaf */
+
+static uint8_t *gprot_slot(uint64_t addr, bool create)
+{
+    uint64_t page = addr >> 12;
+    uint64_t i = page >> 18, j = page & ((1 << 18) - 1);
+    if (i >= (1 << 17)) return NULL;
+    if (!gprot_l1[i]) {
+        if (!create) return NULL;
+        gprot_l1[i] = malloc(1 << 18);
+        if (!gprot_l1[i]) die("out of memory");
+        memset(gprot_l1[i], PROT_UNSET, 1 << 18);
+    }
+    return &gprot_l1[i][j];
+}
+
+static void gprot_set(uint64_t addr, uint64_t len, int prot)
+{
+    for (uint64_t a = DOWN(addr, GPAGE); a < addr + len; a += GPAGE) {
+        uint8_t *s = gprot_slot(a, true);
+        if (s) *s = (uint8_t)(prot & 7);
+    }
+}
+
+static int host_prot_of(uint64_t addr)
+{
+    mach_vm_address_t a = addr;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj;
+    if (mach_vm_region(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj))
+        return -1;
+    if (a > addr) return -1;
+    return info.protection & 7;
+}
+
+/* The host protection a 16 KB page needs: the union of its guest pages. */
+static int union_prot(uint64_t hpage_addr)
+{
+    int p = 0;
+    bool any = false;
+    for (uint64_t a = hpage_addr; a < hpage_addr + HPAGE; a += GPAGE) {
+        uint8_t *s = gprot_slot(a, false);
+        if (s && *s != PROT_UNSET) { p |= *s; any = true; }
+    }
+    if (!any) {
+        int h = host_prot_of(hpage_addr);
+        return h < 0 ? 0 : h;
+    }
+    if (p & PROT_EXEC) p |= PROT_READ;
+    return p & (PROT_READ | PROT_WRITE);
+}
+
+/* ---------- the guest-owned address ranges ---------- */
+
+/*
+ * MAP_FIXED and friends may replace whatever is at an address.  The Intel
+ * code may only do that to memory it owns (or to free space), never to our
+ * own memory, Unicorn's, or the stack we run on.
+ */
+struct range { uint64_t start, end; };
+static struct range *owned;
+static size_t nowned, capowned;
+
+static void owned_add(uint64_t start, uint64_t end)
+{
+    start = DOWN(start, GPAGE);
+    end = UP(end, GPAGE);
+    /* merge */
+    size_t i = 0;
+    while (i < nowned && owned[i].end < start) i++;
+    size_t j = i;
+    while (j < nowned && owned[j].start <= end) {
+        if (owned[j].start < start) start = owned[j].start;
+        if (owned[j].end > end) end = owned[j].end;
+        j++;
+    }
+    if (j - i == 0) {
+        if (nowned == capowned) {
+            capowned = capowned ? capowned * 2 : 64;
+            owned = realloc(owned, capowned * sizeof *owned);
+            if (!owned) die("out of memory");
+        }
+        memmove(&owned[i + 1], &owned[i], (nowned - i) * sizeof *owned);
+        nowned++;
+    } else if (j - i > 1) {
+        memmove(&owned[i + 1], &owned[j], (nowned - j) * sizeof *owned);
+        nowned -= (j - i - 1);
+    }
+    owned[i].start = start;
+    owned[i].end = end;
+}
+
+static void owned_remove(uint64_t start, uint64_t end)
+{
+    for (size_t i = 0; i < nowned; i++) {
+        struct range r = owned[i];
+        if (r.end <= start || r.start >= end) continue;
+        if (r.start < start && r.end > end) {          /* split */
+            owned_add(end, r.end);
+            owned[i].end = start;
+            return;
+        }
+        if (r.start < start) owned[i].end = start;
+        else if (r.end > end) owned[i].start = end;
+        else {
+            memmove(&owned[i], &owned[i + 1], (nowned - i - 1) * sizeof *owned);
+            nowned--;
+            i--;
+        }
+    }
+}
+
+static bool is_owned(uint64_t addr)
+{
+    for (size_t i = 0; i < nowned; i++)
+        if (addr >= owned[i].start && addr < owned[i].end) return true;
+    return false;
+}
+
+/* May the guest replace [start, end)?  Each host page must be the guest's or free. */
+static bool may_replace(uint64_t start, uint64_t end)
+{
+    for (uint64_t a = DOWN(start, HPAGE); a < end; a += HPAGE) {
+        if (is_owned(a < start ? start : a)) continue;
+        mach_vm_address_t r = a;
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj;
+        if (mach_vm_region(mach_task_self(), &r, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj))
+            continue;                     /* nothing above: free */
+        if (r < a + HPAGE) return false;  /* something of ours is in this page */
+        a = DOWN(r, HPAGE) - HPAGE;       /* skip the free gap */
+    }
+    return true;
+}
+
+/* ---------- Unicorn ---------- */
+
+static uc_engine *uc;
+static uint8_t *commpage;               /* host buffer behind the Intel commpage */
+#define COMMPAGE 0x00007fffffe00000ULL
+
+/*
+ * Forget what Unicorn knows about [start, end): its mappings and its
+ * translated code.  Unicorn mustn't lose memory under code it is running, so
+ * while it runs we only note the range and ask it to stop; the run loop in
+ * main() forgets the noted ranges and carries on.
+ */
+static bool running;
+static struct range pending[256];
+static int npending;
+
+static void uc_forget_now(uint64_t start, uint64_t end);
+
+static void uc_forget(uint64_t start, uint64_t end)
+{
+    if (!running) { uc_forget_now(start, end); return; }
+    if (npending == 256) {               /* too many: forget everything we noted, merged */
+        for (int i = 1; i < npending; i++) {
+            if (pending[i].start < pending[0].start) pending[0].start = pending[i].start;
+            if (pending[i].end > pending[0].end) pending[0].end = pending[i].end;
+        }
+        npending = 1;
+    }
+    pending[npending].start = start;
+    pending[npending].end = end;
+    npending++;
+    uc_emu_stop(uc);
+}
+
+static void uc_forget_now(uint64_t start, uint64_t end)
+{
+    start = DOWN(start, GPAGE);
+    end = UP(end, GPAGE);
+    uc_mem_region *regs;
+    uint32_t n;
+    if (uc_mem_regions(uc, &regs, &n) == UC_ERR_OK) {
+        for (uint32_t i = 0; i < n; i++) {
+            uint64_t s = regs[i].begin, e = regs[i].end + 1;
+            if (e <= start || s >= end || s == COMMPAGE) continue;
+            if (s < start) s = start;
+            if (e > end) e = end;
+            uc_mem_unmap(uc, s, e - s);
+        }
+        uc_free(regs);
+    }
+    uc_ctl_remove_cache(uc, start, end);
+}
+
+/*
+ * Intel code touched memory Unicorn hasn't been told about: if our address
+ * space has something there, give Unicorn the same memory (the gap around the
+ * address, up to the host region's ends), with the host's protection.
+ */
+static bool map_on_fault(uint64_t addr, int access)
+{
+    mach_vm_address_t a = DOWN(addr, GPAGE);
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj;
+    if (mach_vm_region(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj))
+        return false;
+    if (a > addr) return false;
+    int p = info.protection;
+    if (!(p & VM_PROT_READ)) return false;
+    if ((access == UC_MEM_WRITE_UNMAPPED || access == UC_MEM_WRITE_PROT) && !(p & VM_PROT_WRITE)) return false;
+    uint64_t start = a, end = a + size;
+    /* clamp to the gap between Unicorn's neighbouring regions */
+    uc_mem_region *regs;
+    uint32_t n;
+    if (uc_mem_regions(uc, &regs, &n) == UC_ERR_OK) {
+        for (uint32_t i = 0; i < n; i++) {
+            uint64_t s = regs[i].begin, e = regs[i].end + 1;
+            if (e <= addr && e > start) start = e;
+            if (s > addr && s < end) end = s;
+        }
+        uc_free(regs);
+    }
+    if (end - start > (1ULL << 30)) {   /* keep regions modest */
+        uint64_t s = DOWN(addr, 1ULL << 29);
+        if (s > start) start = s;
+        if (start + (1ULL << 30) < end) end = start + (1ULL << 30);
+    }
+    uint32_t up = UC_PROT_READ | UC_PROT_EXEC | ((p & VM_PROT_WRITE) ? UC_PROT_WRITE : 0);
+    uc_err err = uc_mem_map_ptr(uc, start, end - start, up, (void *)start);
+    if (err) {
+        TRACE("map %#llx-%#llx for %#llx failed: %s\n", (unsigned long long)start,
+              (unsigned long long)end, (unsigned long long)addr, uc_strerror(err));
+        return false;
+    }
+    return true;
+}
+
+static uint64_t retry_addr = 1;
+
+static bool hook_fault(uc_engine *u, uc_mem_type type, uint64_t addr, int size, int64_t value, void *user)
+{
+    (void)u; (void)size; (void)value; (void)user;
+    if (type == UC_MEM_WRITE_PROT || type == UC_MEM_READ_PROT || type == UC_MEM_FETCH_PROT) {
+        /* the host's protection may have changed: if it now allows this, forget and retry */
+        int hp = host_prot_of(addr);
+        bool ok = hp > 0 && (type != UC_MEM_WRITE_PROT || (hp & PROT_WRITE));
+        if (ok && retry_addr != addr) {
+            retry_addr = addr;
+            uc_forget(addr, addr + 1);
+            return false;
+        }
+    } else if (map_on_fault(addr, type)) {
+        return true;
+    }
+    uint64_t rip;
+    uc_reg_read(uc, UC_X86_REG_RIP, &rip);
+    fprintf(stderr, "hpv1-x86: bad memory access (%d) at %#llx from %#llx\n", type,
+            (unsigned long long)addr, (unsigned long long)rip);
+    return false;
+}
+
+static uint64_t rd64(uint64_t addr) { return *(volatile uint64_t *)(uintptr_t)addr; }
+
+/* ---------- loading Mach-O files ---------- */
+
+struct image {
+    uint64_t base;          /* where its __TEXT (mach header) is */
+    uint64_t slide;
+    uint64_t entry;         /* LC_UNIXTHREAD's rip, slid; 0 if none */
+    uint32_t flags;
+};
+
+static void *read_x86_slice(const char *path, size_t *len)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) die("%s: %s", path, strerror(errno));
+    struct stat st;
+    fstat(fd, &st);
+    uint8_t *file = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (file == MAP_FAILED) die("%s: %s", path, strerror(errno));
+    uint64_t off = 0, size = (uint64_t)st.st_size;
+    uint32_t magic = *(uint32_t *)file;
+    if (magic == FAT_CIGAM || magic == FAT_MAGIC) {
+        struct fat_header *fh = (struct fat_header *)file;
+        uint32_t n = OSSwapBigToHostInt32(fh->nfat_arch);
+        struct fat_arch *fa = (struct fat_arch *)(fh + 1);
+        bool found = false;
+        for (uint32_t i = 0; i < n; i++) {
+            if ((cpu_type_t)OSSwapBigToHostInt32((uint32_t)fa[i].cputype) == CPU_TYPE_X86_64) {
+                off = OSSwapBigToHostInt32(fa[i].offset);
+                size = OSSwapBigToHostInt32(fa[i].size);
+                found = true;
+                break;
+            }
+        }
+        if (!found) die("%s has no Intel (x86_64) code", path);
+    }
+    struct mach_header_64 *mh = (struct mach_header_64 *)(file + off);
+    if (mh->magic != MH_MAGIC_64 || mh->cputype != CPU_TYPE_X86_64)
+        die("%s is not an Intel (x86_64) program", path);
+    *len = size;
+    return mh;
+}
+
+static struct image load_image(const char *path, bool main_exe)
+{
+    size_t len;
+    uint8_t *file = read_x86_slice(path, &len);
+    struct mach_header_64 *mh = (struct mach_header_64 *)file;
+    uint64_t lo = UINT64_MAX, hi = 0;
+    struct load_command *lc = (struct load_command *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, lc = (struct load_command *)((uint8_t *)lc + lc->cmdsize)) {
+        if (lc->cmd != LC_SEGMENT_64) continue;
+        struct segment_command_64 *sg = (struct segment_command_64 *)lc;
+        if (sg->initprot == 0 && sg->maxprot == 0 && sg->filesize == 0) continue;   /* __PAGEZERO */
+        if (sg->vmaddr < lo) lo = sg->vmaddr;
+        if (sg->vmaddr + sg->vmsize > hi) hi = sg->vmaddr + sg->vmsize;
+    }
+    if (lo == UINT64_MAX) die("%s has no segments", path);
+    uint64_t size = UP(hi - lo, HPAGE);
+    mach_vm_address_t at = lo;
+    kern_return_t kr = KERN_FAILURE;
+    bool pie = !main_exe || (mh->flags & MH_PIE);
+    if (main_exe && lo % HPAGE == 0)
+        kr = mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED);
+    if (kr != KERN_SUCCESS) {
+        if (!pie)
+            die("%s must load at %#llx, which this Mac reserves for itself (%s); it is an older, "
+                "non-relocatable program", path, (unsigned long long)lo, mach_error_string(kr));
+        at = 0;
+        kr = mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_ANYWHERE);
+        if (kr) die("no memory for %s", path);
+    }
+    struct image im = { .base = at, .slide = at - lo, .flags = mh->flags };
+    owned_add(at, at + size);
+    lc = (struct load_command *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, lc = (struct load_command *)((uint8_t *)lc + lc->cmdsize)) {
+        if (lc->cmd == LC_SEGMENT_64) {
+            struct segment_command_64 *sg = (struct segment_command_64 *)lc;
+            if (sg->initprot == 0 && sg->maxprot == 0 && sg->filesize == 0) continue;
+            if (sg->fileoff + sg->filesize > len) die("%s is truncated", path);
+            memcpy((void *)(uintptr_t)(sg->vmaddr + im.slide), file + sg->fileoff, sg->filesize);
+            gprot_set(sg->vmaddr + im.slide, sg->vmsize, sg->initprot);
+        } else if (lc->cmd == LC_UNIXTHREAD) {
+            uint32_t *t = (uint32_t *)(lc + 1);
+            if (t[0] == x86_THREAD_STATE64) {
+                uint64_t *regs = (uint64_t *)(t + 2);
+                im.entry = regs[16] + im.slide;      /* rip */
+            }
+        }
+    }
+    for (uint64_t a = at; a < at + size; a += HPAGE)
+        mprotect((void *)(uintptr_t)a, HPAGE, union_prot(a));
+    TRACE("loaded %s at %#llx (slide %#llx%s)\n", path, (unsigned long long)at,
+          (unsigned long long)im.slide, (mh->flags & MH_PIE) ? ", PIE" : "");
+    return im;
+}
+
+/* ---------- the commpage ---------- */
+
+static void make_commpage(void)
+{
+    if (posix_memalign((void **)&commpage, HPAGE, HPAGE)) die("out of memory");
+    memset(commpage, 0, HPAGE);
+    memcpy(commpage, "commpage 64-bit", 16);
+    int ncpu = 1;
+    size_t sz = sizeof ncpu;
+    sysctlbyname("hw.logicalcpu", &ncpu, &sz, NULL, 0);
+    if (ncpu > 255) ncpu = 255;
+    uint64_t caps = 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 |
+                    ((uint64_t)ncpu << 16);
+    *(uint64_t *)(commpage + 0x010) = caps;
+    *(uint16_t *)(commpage + 0x01e) = 14;
+    *(uint32_t *)(commpage + 0x020) = (uint32_t)caps;
+    *(uint8_t *)(commpage + 0x022) = (uint8_t)ncpu;
+    *(uint16_t *)(commpage + 0x026) = 64;
+    *(uint8_t *)(commpage + 0x034) = (uint8_t)ncpu;
+    *(uint8_t *)(commpage + 0x035) = (uint8_t)ncpu;
+    *(uint8_t *)(commpage + 0x036) = (uint8_t)ncpu;
+    *(uint8_t *)(commpage + 0x037) = 1;
+    uint64_t mem = 0;
+    sz = sizeof mem;
+    sysctlbyname("hw.memsize", &mem, &sz, NULL, 0);
+    *(uint64_t *)(commpage + 0x038) = mem;
+    *(uint32_t *)(commpage + 0x040) = 0x6b5a4cd2;     /* CPUFAMILY_INTEL_NEHALEM */
+    *(uint8_t *)(commpage + 0x04d) = 12;              /* kernel page shift: 4 KB */
+    *(uint8_t *)(commpage + 0x04e) = 12;              /* user page shift: 4 KB */
+    /* nanotime: ns = ((tsc - 0) << 1) * 0x80000000 >> 32 = tsc; our rdtsc returns ns */
+    *(uint64_t *)(commpage + 0x050) = 0;
+    *(uint32_t *)(commpage + 0x058) = 0x80000000u;
+    *(uint32_t *)(commpage + 0x05c) = 1;
+    *(uint64_t *)(commpage + 0x060) = 0;
+    *(uint32_t *)(commpage + 0x068) = 1;
+    /* gettimeofday's commpage data stays 0: libc then asks the kernel */
+    uc_err err = uc_mem_map_ptr(uc, COMMPAGE, HPAGE, UC_PROT_READ | UC_PROT_EXEC, commpage);
+    if (err) die("cannot map the commpage: %s", uc_strerror(err));
+}
+
+static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+static uint32_t hook_rdtsc(uc_engine *u, void *user)
+{
+    (void)user;
+    uint64_t t = now_ns();
+    uint64_t rax = (uint32_t)t, rdx = t >> 32;
+    uc_reg_write(u, UC_X86_REG_RAX, &rax);
+    uc_reg_write(u, UC_X86_REG_RDX, &rdx);
+    return 1;   /* skip Unicorn's own rdtsc */
+}
+
+/* ---------- system calls ---------- */
+
+struct hostret { uint64_t x0, x1; bool err; };
+
+/* A BSD system call (num > 0) or a Mach trap (num < 0), straight to the kernel. */
+static struct hostret host_call(long num, const uint64_t a[8])
+{
+    register uint64_t x0 __asm__("x0") = a[0];
+    register uint64_t x1 __asm__("x1") = a[1];
+    register uint64_t x2 __asm__("x2") = a[2];
+    register uint64_t x3 __asm__("x3") = a[3];
+    register uint64_t x4 __asm__("x4") = a[4];
+    register uint64_t x5 __asm__("x5") = a[5];
+    register uint64_t x6 __asm__("x6") = a[6];
+    register uint64_t x7 __asm__("x7") = a[7];
+    register long x16 __asm__("x16") = num;
+    uint64_t carry;
+    __asm__ volatile("svc #0x80\n\tcset %[c], cs"
+                     : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7),
+                       "+r"(x16), [c] "=r"(carry)
+                     :
+                     : "memory", "cc", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x17");
+    struct hostret r = { x0, x1, num > 0 && carry };
+    return r;
+}
+
+/* Intel processes' system call classes (rax >> 24) */
+#define SC_MACH 1
+#define SC_UNIX 2
+#define SC_MDEP 3
+
+static struct { uint64_t threadstart, wqthread; } pthread_reg;
+
+struct sig { uint64_t handler, tramp, mask, flags; };
+static struct sig sigs[32];
+
+static uint64_t gs_base;
+
+static bool str_eq(uint64_t gaddr, const char *s) { return gaddr && strcmp((const char *)(uintptr_t)gaddr, s) == 0; }
+
+/* sysctl values an Intel Mac would give; NULL value: "not found" */
+struct fake_sysctl { const char *name; int type; int64_t ival; const char *sval; };
+static const struct fake_sysctl FAKE[] = {
+    { "hw.cputype", 'i', 0x01000007, NULL },
+    { "hw.cpusubtype", 'i', 3, NULL },
+    { "hw.cpufamily", 'i', 0x6b5a4cd2, NULL },
+    { "hw.cpu64bit_capable", 'i', 1, NULL },
+    { "hw.pagesize", 'q', 4096, NULL },
+    { "hw.pagesize32", 'q', 4096, NULL },
+    { "hw.machine", 's', 0, "x86_64" },
+    { "hw.optional.x86_64", 'i', 1, NULL },
+    { "hw.optional.mmx", 'i', 1, NULL },
+    { "hw.optional.sse", 'i', 1, NULL },
+    { "hw.optional.sse2", 'i', 1, NULL },
+    { "hw.optional.sse3", 'i', 1, NULL },
+    { "hw.optional.supplementalsse3", 'i', 1, NULL },
+    { "hw.optional.sse4_1", 'i', 1, NULL },
+    { "hw.optional.sse4_2", 'i', 1, NULL },
+    { "hw.optional.avx1_0", 'i', 0, NULL },
+    { "hw.optional.avx2_0", 'i', 0, NULL },
+    { "hw.optional.arm64", 'i', 0, NULL },
+    { "sysctl.proc_translated", 'i', 0, NULL },
+    { "sysctl.proc_native", 'i', 1, NULL },
+    { "machdep.cpu.brand_string", 's', 0, "Intel(R) Core(TM) CPU (emulated by hpv1-x86)" },
+    { "machdep.cpu.vendor", 's', 0, "GenuineIntel" },
+    { "machdep.cpu.features", 's', 0, "FPU VME DE PSE TSC MSR PAE MCE CX8 APIC SEP MTRR PGE MCA CMOV PAT PSE36 CLFSH MMX FXSR SSE SSE2 SSE3 SSSE3 CX16 SSE4.1 SSE4.2 POPCNT" },
+    { "machdep.cpu.leaf7_features", 's', 0, "" },
+    { "machdep.cpu.extfeatures", 's', 0, "SYSCALL XD EM64T LAHF" },
+    { "machdep.cpu.family", 'i', 6, NULL },
+    { "machdep.cpu.model", 'i', 26, NULL },
+};
+#define NFAKE (sizeof FAKE / sizeof FAKE[0])
+#define FAKE_OID 0x7f0000   /* our oids for names the host doesn't have */
+
+static int fake_find(const char *name)
+{
+    for (size_t i = 0; i < NFAKE; i++)
+        if (strcmp(FAKE[i].name, name) == 0) return (int)i;
+    return -1;
+}
+
+/* oids the host gave for names we answer ourselves (sysctl via name2oid) */
+static struct { int oid[CTL_MAXNAME]; unsigned len; int fake; } oidmap[64];
+static int noidmap;
+
+static int fake_lookup_mib(const int *mib, unsigned len)
+{
+    if (len == 1 && mib[0] >= FAKE_OID && mib[0] < FAKE_OID + (int)NFAKE) return mib[0] - FAKE_OID;
+    if (len == 2 && mib[0] == CTL_HW && (mib[1] == HW_MACHINE || mib[1] == HW_MACHINE_ARCH)) return fake_find("hw.machine");
+    if (len == 2 && mib[0] == CTL_HW && mib[1] == HW_PAGESIZE) return fake_find("hw.pagesize");
+    for (int i = 0; i < noidmap; i++)
+        if (oidmap[i].len == len && memcmp(oidmap[i].oid, mib, len * sizeof(int)) == 0) return oidmap[i].fake;
+    return -1;
+}
+
+/* Answer a sysctl read for FAKE[i]; returns 0 or an errno. */
+static int fake_answer(int i, uint64_t oldp, uint64_t oldlenp)
+{
+    const struct fake_sysctl *f = &FAKE[i];
+    if (!oldlenp) return 0;
+    size_t *lenp = (size_t *)(uintptr_t)oldlenp;
+    union { int32_t i; int64_t q; } v;
+    const void *src;
+    size_t n;
+    if (f->type == 's') { src = f->sval; n = strlen(f->sval) + 1; }
+    else if (f->type == 'q') { v.q = f->ival; src = &v.q; n = 8; }
+    else { v.i = (int32_t)f->ival; src = &v.i; n = 4; }
+    if (!oldp) { *lenp = n; return 0; }
+    if (f->type == 'q' && *lenp == 4) { v.i = (int32_t)f->ival; src = &v.i; n = 4; }
+    if (*lenp < n) { *lenp = n; return ENOMEM; }
+    memcpy((void *)(uintptr_t)oldp, src, n);
+    *lenp = n;
+    return 0;
+}
+
+/* mmap the Intel way (4 KB pages) on 16 KB pages; returns address or -errno */
+static int64_t emu_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd, uint64_t off)
+{
+    if (len == 0) return -EINVAL;
+    int hprot = prot & (PROT_READ | PROT_WRITE);
+    if (prot & PROT_EXEC) hprot |= PROT_READ;
+    uint64_t glen = UP(len, GPAGE);
+    bool fixed = flags & MAP_FIXED;
+    if (!fixed) {
+        void *p;
+        if (fd == -1 || (flags & MAP_ANON)) {
+            p = mmap(addr ? (void *)(uintptr_t)addr : NULL, glen, hprot, flags & ~MAP_FIXED, fd, (off_t)off);
+            if (p == MAP_FAILED) return -errno;
+        } else if (off % HPAGE == 0) {
+            p = mmap(NULL, glen, hprot, flags, fd, (off_t)off);
+            if (p == MAP_FAILED) return -errno;
+        } else {
+            /* file offset not on a 16 KB page: copy it in */
+            p = mmap(NULL, glen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p == MAP_FAILED) return -errno;
+            ssize_t got = pread(fd, p, len, (off_t)off);
+            if (got < 0) { int e = errno; munmap(p, glen); return -e; }
+            mprotect(p, UP(glen, HPAGE), hprot);
+        }
+        uint64_t a = (uint64_t)(uintptr_t)p;
+        owned_add(a, a + UP(glen, HPAGE));
+        gprot_set(a, UP(glen, HPAGE), prot);
+        uc_forget(a, a + UP(glen, HPAGE));
+        return (int64_t)a;
+    }
+    if (addr % GPAGE) return -EINVAL;
+    uint64_t end = addr + glen;
+    if (!may_replace(addr, end)) {
+        TRACE("refused MAP_FIXED over our own memory at %#llx-%#llx\n", (unsigned long long)addr, (unsigned long long)end);
+        return -ENOMEM;
+    }
+    uint64_t hs = DOWN(addr, HPAGE), he = UP(end, HPAGE);
+    bool aligned = addr == hs && end == he;
+    bool file = !(fd == -1 || (flags & MAP_ANON));
+    if (aligned && (!file || off % HPAGE == 0)) {
+        void *p = mmap((void *)(uintptr_t)addr, glen, hprot, flags, fd, (off_t)off);
+        if (p == MAP_FAILED) return -errno;
+    } else if (file && (addr - off) % HPAGE == 0 && !(flags & MAP_SHARED)) {
+        /* same position within a 16 KB page: map the whole host pages, keeping the edges' old contents */
+        uint8_t head[0x4000], tail[0x4000];
+        size_t hl = addr - hs, tl = he - end;
+        bool keep_head = hl && host_prot_of(hs) > 0, keep_tail = tl && host_prot_of(end) > 0;
+        if (keep_head) { mprotect((void *)(uintptr_t)hs, HPAGE, PROT_READ | PROT_WRITE); memcpy(head, (void *)(uintptr_t)hs, hl); }
+        if (keep_tail) { mprotect((void *)(uintptr_t)DOWN(end, HPAGE), HPAGE, PROT_READ | PROT_WRITE); memcpy(tail, (void *)(uintptr_t)end, tl); }
+        void *p = mmap((void *)(uintptr_t)hs, he - hs, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, (off_t)(off - hl));
+        if (p == MAP_FAILED) return -errno;
+        if (keep_head) memcpy((void *)(uintptr_t)hs, head, hl); else if (hl) memset((void *)(uintptr_t)hs, 0, hl);
+        if (keep_tail) memcpy((void *)(uintptr_t)end, tail, tl); else if (tl) memset((void *)(uintptr_t)end, 0, tl);
+    } else {
+        /* anonymous memory for the host pages, keeping the edges, then copy the file in */
+        for (uint64_t a = hs; a < he; a += HPAGE) {
+            bool whole = a >= addr && a + HPAGE <= end;
+            if (whole || host_prot_of(a) < 0) {
+                void *p = mmap((void *)(uintptr_t)a, HPAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+                if (p == MAP_FAILED) return -errno;
+            } else {
+                mprotect((void *)(uintptr_t)a, HPAGE, PROT_READ | PROT_WRITE);
+                uint64_t s = a < addr ? addr : a, e = a + HPAGE > end ? end : a + HPAGE;
+                memset((void *)(uintptr_t)s, 0, e - s);
+            }
+        }
+        if (file) {
+            uint64_t done = 0;
+            while (done < len) {
+                ssize_t got = pread(fd, (void *)(uintptr_t)(addr + done), len - done, (off_t)(off + done));
+                if (got < 0) return -errno;
+                if (got == 0) break;
+                done += (uint64_t)got;
+            }
+        }
+    }
+    owned_add(hs, he);
+    gprot_set(addr, glen, prot);
+    for (uint64_t a = hs; a < he; a += HPAGE)
+        mprotect((void *)(uintptr_t)a, HPAGE, union_prot(a));
+    uc_forget(hs, he);
+    return (int64_t)addr;
+}
+
+static int emu_munmap(uint64_t addr, uint64_t len)
+{
+    if (addr % GPAGE || len == 0) return EINVAL;
+    uint64_t end = addr + UP(len, GPAGE);
+    if (!may_replace(addr, end)) return EINVAL;
+    uint64_t hs = UP(addr, HPAGE), he = DOWN(end, HPAGE);
+    if (hs < he) {
+        munmap((void *)(uintptr_t)hs, he - hs);
+        owned_remove(hs, he);
+    }
+    gprot_set(addr, end - addr, 0);
+    uc_forget(addr, end);
+    return 0;
+}
+
+static int emu_mprotect(uint64_t addr, uint64_t len, int prot)
+{
+    if (addr % GPAGE) return EINVAL;
+    uint64_t end = addr + UP(len, GPAGE);
+    gprot_set(addr, end - addr, prot);
+    for (uint64_t a = DOWN(addr, HPAGE); a < end; a += HPAGE)
+        if (mprotect((void *)(uintptr_t)a, HPAGE, union_prot(a)) && errno != ENOMEM) return errno;
+    uc_forget(addr, end);
+    return 0;
+}
+
+static const char *unix_name(int n);
+static const char *mach_name(int n);
+
+/* Handle one Intel `syscall` instruction. */
+static void hook_syscall(uc_engine *u, void *user)
+{
+    (void)user;
+    uint64_t rax, a[8], rsp;
+    uc_reg_read(u, UC_X86_REG_RAX, &rax);
+    uc_reg_read(u, UC_X86_REG_RDI, &a[0]);
+    uc_reg_read(u, UC_X86_REG_RSI, &a[1]);
+    uc_reg_read(u, UC_X86_REG_RDX, &a[2]);
+    uc_reg_read(u, UC_X86_REG_R10, &a[3]);
+    uc_reg_read(u, UC_X86_REG_R8, &a[4]);
+    uc_reg_read(u, UC_X86_REG_R9, &a[5]);
+    uc_reg_read(u, UC_X86_REG_RSP, &rsp);
+    a[6] = rd64(rsp + 8);
+    a[7] = rd64(rsp + 16);
+    int cls = (int)(rax >> 24), num = (int)(rax & 0xffffff);
+    uint64_t r0 = 0, r1 = 0;
+    bool err = false;
+    bool handled = true;
+
+    if (cls == SC_MDEP) {
+        if (num == 3) {                         /* thread_fast_set_cthread_self */
+            gs_base = a[0];
+            uc_reg_write(u, UC_X86_REG_GS_BASE, &gs_base);
+            r0 = 0x0f;                          /* a user-mode selector, as the kernel returns */
+        } else {
+            err = true; r0 = ENOTSUP;
+        }
+        TRACE("machdep %d(%#llx) = %#llx\n", num, (unsigned long long)a[0], (unsigned long long)r0);
+    } else if (cls == SC_MACH) {
+        switch (num) {
+        case 89: {                              /* mach_timebase_info: Intel Macs count in ns */
+            mach_timebase_info_data_t *tb = (void *)(uintptr_t)a[0];
+            tb->numer = 1; tb->denom = 1;
+            r0 = KERN_SUCCESS;
+            break;
+        }
+        case 10: {                              /* mach_vm_allocate */
+            struct hostret hr = host_call(-num, a);
+            r0 = hr.x0;
+            if (r0 == KERN_SUCCESS) {
+                uint64_t at = *(uint64_t *)(uintptr_t)a[1];
+                owned_add(at, at + UP(a[2], HPAGE));
+                gprot_set(at, UP(a[2], HPAGE), PROT_READ | PROT_WRITE);
+                uc_forget(at, at + UP(a[2], HPAGE));
+            }
+            break;
+        }
+        case 12:                                /* mach_vm_deallocate */
+            if (a[0] == mach_task_self() && !may_replace(a[1], a[1] + a[2])) { r0 = KERN_INVALID_ADDRESS; break; }
+            r0 = host_call(-num, a).x0;
+            if (r0 == KERN_SUCCESS && a[0] == mach_task_self()) {
+                owned_remove(UP(a[1], HPAGE), DOWN(a[1] + a[2], HPAGE));
+                uc_forget(a[1], a[1] + a[2]);
+            }
+            break;
+        case 14:                                /* mach_vm_protect(task, addr, size, set_max, prot) */
+            if (a[0] == mach_task_self() && !a[3]) {
+                int e = emu_mprotect(DOWN(a[1], GPAGE), UP(a[1] + a[2], GPAGE) - DOWN(a[1], GPAGE), (int)a[4] & 7);
+                r0 = e ? KERN_PROTECTION_FAILURE : KERN_SUCCESS;
+            } else {
+                a[4] &= ~(uint64_t)VM_PROT_EXECUTE;
+                r0 = host_call(-num, a).x0;
+            }
+            break;
+        case 15: {                              /* mach_vm_map */
+            a[5] &= ~(uint64_t)VM_PROT_EXECUTE;
+            r0 = host_call(-num, a).x0;
+            if (r0 == KERN_SUCCESS) {
+                uint64_t at = *(uint64_t *)(uintptr_t)a[1];
+                owned_add(at, at + UP(a[2], HPAGE));
+                uc_forget(at, at + UP(a[2], HPAGE));
+            }
+            break;
+        }
+        default:
+            handled = false;
+        }
+        if (!handled) r0 = host_call(-num, a).x0;
+        TRACE("mach %s(%#llx, %#llx, %#llx, %#llx) = %#llx\n", mach_name(num), (unsigned long long)a[0],
+              (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)r0);
+    } else if (cls == SC_UNIX) {
+        switch (num) {
+        case 1:                                 /* exit */
+            TRACE("exit(%d)\n", (int)a[0]);
+            fflush(stderr);
+            _exit((int)a[0]);
+        case 46: {                              /* sigaction: keep it to ourselves */
+            int s = (int)a[0];
+            if (s <= 0 || s >= 32) { err = true; r0 = EINVAL; break; }
+            if (a[2]) {
+                uint64_t *o = (uint64_t *)(uintptr_t)a[2];       /* struct sigaction: handler, mask|flags */
+                o[0] = sigs[s].handler;
+                *(uint32_t *)(o + 1) = (uint32_t)sigs[s].mask;
+                *((uint32_t *)(o + 1) + 1) = (uint32_t)sigs[s].flags;
+            }
+            if (a[1]) {
+                uint64_t *n = (uint64_t *)(uintptr_t)a[1];       /* struct __sigaction: handler, tramp, mask, flags */
+                sigs[s].handler = n[0];
+                sigs[s].tramp = n[1];
+                sigs[s].mask = *(uint32_t *)(n + 2);
+                sigs[s].flags = *((uint32_t *)(n + 2) + 1);
+            }
+            break;
+        }
+        case 53:                                /* sigaltstack */
+            if (a[1]) memset((void *)(uintptr_t)a[1], 0, 24), ((uint32_t *)(uintptr_t)a[1])[4] = SS_DISABLE;
+            break;
+        case 73: { int e = emu_munmap(a[0], a[1]); if (e) { err = true; r0 = (uint64_t)e; } break; }
+        case 74: { int e = emu_mprotect(a[0], a[1], (int)a[2]); if (e) { err = true; r0 = (uint64_t)e; } break; }
+        case 197: {
+            int64_t res = emu_mmap(a[0], a[1], (int)a[2], (int)a[3], (int)a[4], a[5]);
+            if (res < 0) { err = true; r0 = (uint64_t)-res; } else r0 = (uint64_t)res;
+            break;
+        }
+        case 202: {                             /* sysctl(name, namelen, old, oldlenp, new, newlen) */
+            int *mib = (int *)(uintptr_t)a[0];
+            unsigned n = (unsigned)a[1];
+            int f = fake_lookup_mib(mib, n);
+            if (f >= 0) {
+                int e = fake_answer(f, a[2], a[3]);
+                if (e) { err = true; r0 = (uint64_t)e; }
+                break;
+            }
+            if (n == 2 && mib[0] == 0 && mib[1] == 3 && a[4]) {     /* name2oid */
+                char name[256];
+                size_t nl = a[5] < sizeof name - 1 ? a[5] : sizeof name - 1;
+                memcpy(name, (void *)(uintptr_t)a[4], nl);
+                name[nl] = 0;
+                int fi = fake_find(name);
+                if (fi >= 0) {
+                    struct hostret hr = host_call(num, a);
+                    size_t *lenp = (size_t *)(uintptr_t)a[3];
+                    int *oid = (int *)(uintptr_t)a[2];
+                    if (!hr.err && noidmap < 64) {
+                        oidmap[noidmap].len = (unsigned)(*lenp / sizeof(int));
+                        memcpy(oidmap[noidmap].oid, oid, *lenp);
+                        oidmap[noidmap].fake = fi;
+                        noidmap++;
+                    } else if (hr.err) {
+                        oid[0] = FAKE_OID + fi;
+                        *lenp = sizeof(int);
+                    }
+                    break;
+                }
+            }
+            handled = false;
+            break;
+        }
+        case 274: {                             /* sysctlbyname(name, namelen, old, oldlenp, new, newlen) */
+            int fi = -1;
+            if (a[0]) {
+                char name[256];
+                size_t nl = a[1] < sizeof name - 1 ? a[1] : sizeof name - 1;
+                memcpy(name, (void *)(uintptr_t)a[0], nl);
+                name[nl] = 0;
+                fi = fake_find(name);
+                if (strcmp(name, "kern.dyld_flags") == 0 && a[4]) break;   /* setting it: ignore */
+            }
+            if (fi >= 0) {
+                int e = fake_answer(fi, a[2], a[3]);
+                if (e) { err = true; r0 = (uint64_t)e; }
+                break;
+            }
+            handled = false;
+            break;
+        }
+        case 294:                               /* shared_region_check_np: no Intel cache is mapped for us */
+            err = true; r0 = ENOMEM;
+            break;
+        case 536:                               /* shared_region_map_and_slide_2_np */
+        case 550:                               /* map_with_linking_np */
+            err = true; r0 = ENOTSUP;
+            break;
+        case 366:                               /* bsdthread_register */
+            pthread_reg.threadstart = a[0];
+            pthread_reg.wqthread = a[1];
+            r0 = 0x4000009f;                    /* the features the kernel reports */
+            break;
+        case 360:                               /* bsdthread_create: not yet */
+        case 367:                               /* workq_open */
+        case 368:                               /* workq_kernreturn */
+            fprintf(stderr, "hpv1-x86: the program wants a second thread (%s), which isn't supported yet\n", unix_name(num));
+            err = true; r0 = ENOTSUP;
+            break;
+        case 2: case 66: case 59: case 244:     /* fork, vfork, execve, posix_spawn: not yet */
+            fprintf(stderr, "hpv1-x86: the program wants to start another program (%s), which isn't supported yet\n", unix_name(num));
+            err = true; r0 = ENOTSUP;
+            break;
+        case 489:                               /* mremap_encrypted */
+            err = true; r0 = ENOTSUP;
+            break;
+        default:
+            handled = false;
+        }
+        if (!handled) {
+            struct hostret hr = host_call(num, a);
+            r0 = hr.x0; r1 = hr.x1; err = hr.err;
+        }
+        if (trace) {
+            if (num == 5 || num == 33 || num == 338 || num == 339 || num == 340 || num == 463 || num == 169)  /* open, access, stat... */
+                TRACE("%s(\"%s\", %#llx, %#llx) = %s%#llx\n", unix_name(num), (const char *)(uintptr_t)a[0],
+                      (unsigned long long)a[1], (unsigned long long)a[2], err ? "error " : "", (unsigned long long)r0);
+            else if (num == 274)
+                TRACE("%s(\"%s\") = %s%#llx\n", unix_name(num), a[0] ? (const char *)(uintptr_t)a[0] : "",
+                      err ? "error " : "", (unsigned long long)r0);
+            else if (num == 381)
+                TRACE("%s(\"%s\", %#llx, %#llx) = %s%#llx\n", unix_name(num), (const char *)(uintptr_t)a[0],
+                      (unsigned long long)a[1], (unsigned long long)a[2], err ? "error " : "", (unsigned long long)r0);
+            else
+                TRACE("%s(%#llx, %#llx, %#llx, %#llx, %#llx, %#llx) = %s%#llx\n", unix_name(num),
+                      (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
+                      (unsigned long long)a[3], (unsigned long long)a[4], (unsigned long long)a[5],
+                      err ? "error " : "", (unsigned long long)r0);
+        }
+    } else {
+        fprintf(stderr, "hpv1-x86: unknown system call class %#llx\n", (unsigned long long)rax);
+        err = true; r0 = ENOSYS;
+    }
+    (void)str_eq;
+
+    uint64_t rflags;
+    uc_reg_read(u, UC_X86_REG_RFLAGS, &rflags);
+    if (err) rflags |= 1; else rflags &= ~1ULL;
+    uc_reg_write(u, UC_X86_REG_RFLAGS, &rflags);
+    uc_reg_write(u, UC_X86_REG_RAX, &r0);
+    if (cls == SC_UNIX) uc_reg_write(u, UC_X86_REG_RDX, &r1);
+}
+
+static const char *unix_name(int n)
+{
+    switch (n) {
+    case 3: return "read"; case 4: return "write"; case 5: return "open"; case 6: return "close";
+    case 20: return "getpid"; case 24: return "getuid"; case 33: return "access"; case 37: return "kill";
+    case 48: return "sigprocmask"; case 54: return "ioctl"; case 73: return "munmap"; case 74: return "mprotect";
+    case 75: return "madvise"; case 92: return "fcntl"; case 153: return "pread"; case 169: return "csops";
+    case 170: return "csops_audittoken"; case 189: return "fstat"; case 197: return "mmap"; case 202: return "sysctl";
+    case 274: return "sysctlbyname"; case 294: return "shared_region_check_np"; case 327: return "issetugid";
+    case 328: return "__pthread_kill"; case 329: return "__pthread_sigmask"; case 336: return "proc_info";
+    case 338: return "stat64"; case 339: return "fstat64"; case 340: return "lstat64"; case 360: return "bsdthread_create";
+    case 366: return "bsdthread_register"; case 367: return "workq_open"; case 368: return "workq_kernreturn";
+    case 372: return "thread_selfid"; case 381: return "__mac_syscall"; case 396: return "read_nocancel";
+    case 397: return "write_nocancel"; case 398: return "open_nocancel"; case 399: return "close_nocancel";
+    case 463: return "openat"; case 483: return "csrctl"; case 500: return "getentropy"; case 515: return "ulock_wait";
+    case 516: return "ulock_wake"; case 521: return "abort_with_payload"; case 59: return "execve"; case 2: return "fork";
+    case 66: return "vfork"; case 244: return "posix_spawn"; case 427: return "fsgetpath";
+    default: { static char b[16]; snprintf(b, sizeof b, "unix%d", n); return b; }
+    }
+}
+
+static const char *mach_name(int n)
+{
+    switch (n) {
+    case 10: return "mach_vm_allocate"; case 12: return "mach_vm_deallocate"; case 14: return "mach_vm_protect";
+    case 15: return "mach_vm_map"; case 16: return "mach_port_allocate"; case 18: return "mach_port_deallocate";
+    case 19: return "mach_port_mod_refs"; case 24: return "mach_port_construct"; case 26: return "mach_reply_port";
+    case 27: return "thread_self"; case 28: return "task_self"; case 29: return "host_self"; case 31: return "mach_msg";
+    case 32: return "mach_msg_overwrite"; case 47: return "mach_msg2"; case 50: return "thread_get_special_reply_port";
+    case 89: return "mach_timebase_info"; case 90: return "mach_wait_until";
+    default: { static char b[16]; snprintf(b, sizeof b, "mach%d", n); return b; }
+    }
+}
+
+/* ---------- start ---------- */
+
+static uint64_t push_str(uint64_t *sp, const char *s)
+{
+    size_t n = strlen(s) + 1;
+    *sp -= n;
+    memcpy((void *)(uintptr_t)*sp, s, n);
+    return *sp;
+}
+
+static void dump_state(const char *why)
+{
+    uint64_t r[17];
+    int ids[17] = { UC_X86_REG_RIP, UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+                    UC_X86_REG_RSI, UC_X86_REG_RDI, UC_X86_REG_RBP, UC_X86_REG_RSP, UC_X86_REG_R8,
+                    UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11, UC_X86_REG_R12, UC_X86_REG_R13,
+                    UC_X86_REG_R14, UC_X86_REG_R15 };
+    const char *names[17] = { "rip", "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9",
+                              "r10", "r11", "r12", "r13", "r14", "r15" };
+    for (int i = 0; i < 17; i++) uc_reg_read(uc, ids[i], &r[i]);
+    fprintf(stderr, "hpv1-x86: %s\n", why);
+    for (int i = 0; i < 17; i++)
+        fprintf(stderr, "  %-3s %016llx%s", names[i], (unsigned long long)r[i], i % 4 == 0 ? "\n" : "");
+    fputc('\n', stderr);
+    uint8_t code[16];
+    if (uc_mem_read(uc, r[0], code, sizeof code) == UC_ERR_OK) {
+        fprintf(stderr, "  code:");
+        for (int i = 0; i < 16; i++) fprintf(stderr, " %02x", code[i]);
+        fputc('\n', stderr);
+    }
+    /* a few return addresses, following rbp */
+    uint64_t bp = r[7];
+    fprintf(stderr, "  frames:");
+    for (int i = 0; i < 12 && bp && bp % 8 == 0; i++) {
+        uint64_t next, ret;
+        if (uc_mem_read(uc, bp, &next, 8) || uc_mem_read(uc, bp + 8, &ret, 8)) break;
+        fprintf(stderr, " %#llx", (unsigned long long)ret);
+        bp = next;
+    }
+    fputc('\n', stderr);
+}
+
+int main(int argc, char **argv)
+{
+    int argi = 1;
+    if (argi < argc && strcmp(argv[argi], "-t") == 0) { trace = 1; argi++; }
+    if (getenv("HPV1_X86_TRACE")) trace = 1;
+    if (argi >= argc) {
+        fprintf(stderr, "usage: hpv1-x86 [-t] PROGRAM [ARG...]\n");
+        return 2;
+    }
+    HPAGE = (uint64_t)getpagesize();
+    char exe[PATH_MAX];
+    if (!realpath(argv[argi], exe)) die("%s: %s", argv[argi], strerror(errno));
+
+    uc_err err = uc_open(UC_ARCH_X86, UC_MODE_64, &uc);
+    if (err) die("Unicorn: %s", uc_strerror(err));
+    uc_ctl_set_cpu_model(uc, UC_CPU_X86_NEHALEM);
+
+    struct image main_im = load_image(exe, true);
+    struct image dyld_im = load_image("/usr/lib/dyld", false);
+    if (!dyld_im.entry) die("/usr/lib/dyld has no Intel entry point");
+    make_commpage();
+
+    /* the stack, laid out as the kernel lays it out for dyld */
+    uint64_t stack_size = 8 << 20;
+    void *stk = mmap(NULL, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (stk == MAP_FAILED) die("no memory for the stack");
+    uint64_t stack_lo = (uint64_t)(uintptr_t)stk, sp = stack_lo + stack_size;
+    owned_add(stack_lo, sp);
+    gprot_set(stack_lo, stack_size, PROT_READ | PROT_WRITE);
+
+    int gargc = argc - argi;
+    uint64_t gargv[gargc + 1];
+    for (int i = gargc - 1; i >= 0; i--) gargv[i] = push_str(&sp, i == 0 ? argv[argi] : argv[argi + i]);
+    gargv[gargc] = 0;
+    int nenv = 0;
+    while (environ[nenv]) nenv++;
+    uint64_t genv[nenv + 2];
+    int ge = 0;
+    for (int i = 0; i < nenv; i++) {
+        if (strncmp(environ[i], "HPV1_X86_", 9) == 0) continue;
+        if (strncmp(environ[i], "DYLD_SHARED_REGION=", 19) == 0) continue;
+        genv[ge++] = push_str(&sp, environ[i]);
+    }
+    genv[ge++] = push_str(&sp, "DYLD_SHARED_REGION=private");
+    genv[ge] = 0;
+    char buf[PATH_MAX + 64];
+    uint64_t gapple[8];
+    int ga = 0;
+    snprintf(buf, sizeof buf, "executable_path=%s", exe);
+    gapple[ga++] = push_str(&sp, buf);
+    uint64_t r[2];
+    arc4random_buf(r, sizeof r);
+    snprintf(buf, sizeof buf, "stack_guard=0x%llx", (unsigned long long)r[0]);
+    gapple[ga++] = push_str(&sp, buf);
+    snprintf(buf, sizeof buf, "malloc_entropy=0x%llx,0x%llx", (unsigned long long)r[0] ^ 0x5a5a, (unsigned long long)r[1]);
+    gapple[ga++] = push_str(&sp, buf);
+    snprintf(buf, sizeof buf, "ptr_munge=0x%llx", (unsigned long long)r[1]);
+    gapple[ga++] = push_str(&sp, buf);
+    snprintf(buf, sizeof buf, "main_stack=0x%llx,0x%llx,0x%llx,0x%llx", (unsigned long long)(stack_lo + stack_size),
+             (unsigned long long)stack_size, (unsigned long long)stack_lo, 0ULL);
+    gapple[ga++] = push_str(&sp, buf);
+    gapple[ga] = 0;
+
+    sp &= ~15ULL;
+    size_t words = 1 + 1 + (size_t)(gargc + 1) + (size_t)(ge + 1) + (size_t)(ga + 1);
+    if (words % 2) sp -= 8;             /* keep rsp 16-byte aligned at entry, as the kernel does */
+    sp -= words * 8;
+    uint64_t *w = (uint64_t *)(uintptr_t)sp;
+    size_t k = 0;
+    w[k++] = main_im.base;
+    w[k++] = (uint64_t)gargc;
+    for (int i = 0; i <= gargc; i++) w[k++] = gargv[i];
+    for (int i = 0; i <= ge; i++) w[k++] = genv[i];
+    for (int i = 0; i <= ga; i++) w[k++] = gapple[i];
+
+    uc_hook h1, h2, h3;
+    uc_hook_add(uc, &h1, UC_HOOK_INSN, (void *)hook_syscall, NULL, 1, 0, UC_X86_INS_SYSCALL);
+    uc_hook_add(uc, &h2, UC_HOOK_INSN, (void *)hook_rdtsc, NULL, 1, 0, UC_X86_INS_RDTSC);
+    uc_hook_add(uc, &h3, UC_HOOK_MEM_INVALID, (void *)hook_fault, NULL, 1, 0);
+    uc_reg_write(uc, UC_X86_REG_RSP, &sp);
+    TRACE("starting dyld at %#llx, stack %#llx\n", (unsigned long long)dyld_im.entry, (unsigned long long)sp);
+
+    uint64_t pc = dyld_im.entry;
+    for (;;) {
+        running = true;
+        err = uc_emu_start(uc, pc, 0, 0, 0);
+        running = false;
+        uc_reg_read(uc, UC_X86_REG_RIP, &pc);
+        if (npending == 0) break;
+        for (int i = 0; i < npending; i++) uc_forget_now(pending[i].start, pending[i].end);
+        npending = 0;
+        if (err != UC_ERR_OK && retry_addr == 1) break;
+        if (err == UC_ERR_OK) retry_addr = 1;
+    }
+    char why[128];
+    snprintf(why, sizeof why, "the Intel code stopped: %s", uc_strerror(err));
+    dump_state(why);
+    return 126;
+}

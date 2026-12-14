@@ -1,0 +1,64 @@
+#!/bin/bash
+# CI only: build hpv1-x86 and run Intel programs with it on Apple silicon:
+# small test programs first, then HP's filters from Apple's package.
+# Needs sudo (HP's files are installed as macOS would install them).
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$ROOT"
+B=$ROOT/build/v1-emu
+mkdir -p "$B"
+UC=${UC_PREFIX:-$B/unicorn}
+UC_TAG=${UC_TAG:-2.1.4}
+if [ ! -f "$UC/lib/libunicorn.a" ]; then
+    rm -rf "$B/uc-src" "$B/uc-build"
+    git clone -q --depth 1 --branch "$UC_TAG" https://github.com/unicorn-engine/unicorn.git "$B/uc-src"
+    cmake -S "$B/uc-src" -B "$B/uc-build" -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=x86 \
+        -DUNICORN_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$UC" > "$B/uc-cmake.log"
+    cmake --build "$B/uc-build" -j "$(sysctl -n hw.ncpu)" > "$B/uc-build.log"
+    cmake --install "$B/uc-build" > /dev/null
+fi
+cc -O2 -g -Wall -Wextra -Wno-unused-parameter -I"$UC/include" -o "$B/hpv1-x86" v1/emu/x86emu.c "$UC/lib/libunicorn.a" -lpthread -lm || exit 1
+cc -arch x86_64 -O1 -o "$B/hello" v1/emu/tests/hello.c || exit 1
+cc -arch x86_64 -O1 -fobjc-arc -framework Foundation -o "$B/hello-objc" v1/emu/tests/hello.m || exit 1
+
+FAILS=0
+run() {     # run NAME TIMEOUT PROGRAM ARGS...: run it under hpv1-x86, keep a trace
+    local name=$1 secs=$2; shift 2
+    echo "== $name"
+    local t0=$SECONDS
+    timeout "$secs" "$B/hpv1-x86" "$@" > "$B/$name.out" 2> "$B/$name.err" < /dev/null
+    local rc=$?
+    HPV1_X86_TRACE=1 timeout "$secs" "$B/hpv1-x86" "$@" > /dev/null 2> "$B/$name.trace" < /dev/null
+    echo "exit $rc in $((SECONDS - t0)) s (twice, once traced); stdout:"
+    head -c 3000 "$B/$name.out"; echo
+    echo "-- stderr:"; tail -c 3000 "$B/$name.err"; echo
+    echo "-- last system calls:"; grep -v "^  " "$B/$name.trace" | tail -25
+    echo "-- system calls by name:"; sed -n 's/^hpv1-x86: \([a-z_0-9]*\)(.*/\1/p' "$B/$name.trace" | sort | uniq -c | sort -rn | head -40 | tr '\n' ' '; echo
+    return $rc
+}
+
+run hello 300 "$B/hello" one two; rc=$?
+[ $rc = 3 ] && grep -q "hello from Intel code" "$B/hello.out" && echo "PASS: hello" || { echo "FAIL: hello ($rc)"; FAILS=$((FAILS+1)); }
+run hello-objc 300 "$B/hello-objc"; rc=$?
+[ $rc = 0 ] && grep -q "item 0" "$B/hello-objc.out" && echo "PASS: hello-objc" || { echo "FAIL: hello-objc ($rc)"; FAILS=$((FAILS+1)); }
+
+if [ -n "${HP_DMG:-}" ]; then
+    MNT=$B/mnt; X=$B/hp-x
+    rm -rf "$X"; mkdir -p "$MNT"
+    hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$HP_DMG" || exit 1
+    PKG=$(find "$MNT" -maxdepth 2 -name '*.pkg' | head -1)
+    pkgutil --check-signature "$PKG" 2>&1 | grep -q "Status: signed Apple Software" || { echo "HP package not signed by Apple"; exit 1; }
+    pkgutil --expand-full "$PKG" "$X" > /dev/null || exit 1
+    hdiutil detach -quiet "$MNT"
+    P=$(find "$X" -maxdepth 2 -type d -name Payload | head -1)
+    sudo ditto "$P/Library/Printers/hp" /Library/Printers/hp
+    sudo chown -R root:wheel /Library/Printers/hp && sudo chmod -R go-w /Library/Printers/hp
+    rm -rf "$X"
+    ZJS=/Library/Printers/hp/laserjet/hplaserjetzjs.bundle/Contents/MacOS/rasterToHPZJS
+    P1100=/Library/Printers/hp/laserjet/p1100_1560_1600series/hpRaster.bundle/Contents/MacOS/rastertozjs
+    for f in "$ZJS" "$P1100"; do otool -hv -arch x86_64 "$f" | tail -1; done
+    run hp-rasterToHPZJS-usage 300 "$ZJS"
+    run hp-rastertozjs-usage 300 "$P1100"
+fi
+echo "failures: $FAILS"
+exit $FAILS
