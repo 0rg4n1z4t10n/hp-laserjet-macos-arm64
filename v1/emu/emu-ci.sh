@@ -275,7 +275,8 @@ KINDS
     queue_test() {
         local port=9300 summary="" name r
         sudo cupsctl --debug-logging || true
-        for name in P1102w P1005 CLJ2600 M125 PostScript Inkjet4 Designjet; do     # the ones Rosetta prints
+        # the ones Rosetta prints in a queue (the run of Dec 14)
+        for name in P1102w P1005 M1132 CLJ2600 M125 LJ1010 PostScript Inkjet4 Photosmart Designjet; do
             [ -f "$B/k-$name-emu.ppd" ] || continue
             cmp -s "$B/k-$name.ppd" "$B/k-$name-emu.ppd" && continue      # nothing of HP's to emulate
             local line="$name:"
@@ -283,25 +284,43 @@ KINDS
                 local pp=$B/k-$name.ppd; [ $r = emu ] && pp=$B/k-$name-emu.ppd
                 local q=hpv1q_${name}_$r cap=$B/q-$name-$r.cap
                 : > "$cap"
-                python3 -I tests/listen.py "$port" "$cap" 60 &
+                python3 -I tests/listen.py "$port" "$cap" 50 &
                 local lpid=$!
                 sleep 1
                 if ! sudo lpadmin -p "$q" -E -v "socket://127.0.0.1:$port" -P "$pp" 2> "$B/lpadmin.err"; then
                     line+=" $r: lpadmin failed;"; kill $lpid; port=$((port + 1)); continue
                 fi
                 sudo cupsenable "$q"
-                local t0=$SECONDS i
-                lp -d "$q" -t "hpv1 $name" -o page-ranges=1 tests/testpage.pdf > /dev/null
-                for i in $(seq 1 90); do
+                local t0=$SECONDS i job
+                job=$(lp -d "$q" -t "hpv1 $name" -o page-ranges=1 tests/testpage.pdf | sed -n 's/.*-\([0-9][0-9]*\) .*/\1/p')
+                for i in $(seq 1 80); do
                     [ -z "$(lpstat -o "$q" 2>/dev/null)" ] && break
                     lpstat -p "$q" 2>/dev/null | grep -q 'disabled' && break      # a filter failed and stopped the queue
                     sleep 0.5
                 done
-                local left=$(lpstat -o "$q" 2>/dev/null | wc -l | tr -d ' ')
-                [ "$left" = 0 ] || cancel -a "$q" 2>/dev/null
+                local left=$(lpstat -o "$q" 2>/dev/null | wc -l | tr -d ' ') stuck=""
+                if [ "$left" != 0 ]; then
+                    stuck=" (job stuck)"
+                    if [ $r = emu ]; then
+                        local pid
+                        for pid in $(pgrep -f 'hpv1test/hpv1-x86'); do
+                            echo "-- $name in a queue: hpv1-x86 pid $pid still running; where it waits:"
+                            sudo sample "$pid" 1 -mayDie -file "$B/q-$name-$pid-sample.txt" > /dev/null 2>&1
+                            sed -n '/^Call graph:/,/^Total number/p' "$B/q-$name-$pid-sample.txt" 2>/dev/null | cut -c1-150 | head -40
+                            sudo kill -TERM "$pid"         # makes it list its threads in the job's log
+                        done
+                        sleep 2
+                    fi
+                    cancel -a "$q" 2>/dev/null
+                fi
                 sleep 2; kill $lpid 2>/dev/null; wait $lpid 2>/dev/null
-                line+=" $r $(wc -c < "$cap" | tr -d ' ') bytes in $((SECONDS - t0)) s${left/#0/};"
-                [ "$left" = 0 ] || line+=" (job stuck)"
+                line+=" $r $(wc -c < "$cap" | tr -d ' ') bytes in $((SECONDS - t0)) s$stuck;"
+                if [ $r = emu ] && [ -n "$job" ]; then
+                    sudo grep -F "[Job $job]" /var/log/cups/error_log > "$B/q-$name-job.log" 2>/dev/null
+                    echo "-- $name in a queue, job $job, what cupsd logged about the filters:"
+                    grep -E 'hpv1-x86|  thread|  lock|stats|ERROR|crash|stopped|exited|signal|Sandbox|PID' "$B/q-$name-job.log" \
+                        | grep -v 'hpv1-x86: [a-z_0-9]*(' | sed -E 's/^[A-Z] \[[^]]*\] \[Job [0-9]+\] //' | cut -c1-200 | head -30
+                fi
                 sudo lpadmin -x "$q"
                 port=$((port + 1))
             done
@@ -310,12 +329,9 @@ KINDS
             summary+="$line"$'\n'
         done
         echo "-- every kind of HP driver in a real print queue:"; printf '%s' "$summary"
-        echo "-- what cupsd says about hpv1-x86 and HP's filters in the emulated queues:"
-        sudo grep -E 'hpv1q_[A-Za-z0-9]+_emu' /var/log/cups/error_log 2>/dev/null \
-            | grep -iE 'hpv1-x86|crash|sandbox|deny|stopped|signal|exited' | sed -E 's/^[A-Z] \[[^]]*\] //' | head -60
-        echo "-- sandbox denials:"
-        sudo log show --last 20m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS[c] "deny("' 2>/dev/null \
-            | grep -iE 'hpv1|cups' | head -30
+        echo "-- sandbox denials for HP's filters and the emulator:"
+        sudo log show --last 30m --style compact --predicate 'eventMessage CONTAINS[c] "deny("' 2>/dev/null \
+            | grep -iE 'hpv1|rasterTo|raster2|hpPost|Inkjet|Designjet|Laserjet|usbink|commandto' | cut -c1-220 | sort -u | head -30
     }
     queue_test
     # (not the P1102w: cupsfilter gives no DEVICE_URI, and HP's filter crashes without one, under
