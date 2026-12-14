@@ -128,22 +128,39 @@ func cfNumber(_ s: io_service_t, _ key: String) -> Int {
     return n.intValue
 }
 
-func cfString(_ s: io_service_t, _ key: String) -> String {
-    let t = IORegistryEntrySearchCFProperty(s, kIOServicePlane, key as CFString, nil,
-                                            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents))
-    return (t as? String) ?? ""
+/// A string property of the device itself, under its current name or the
+/// older one ("kUSBProductString", then "USB Product Name").
+func cfString(_ s: io_service_t, _ key: String, _ oldKey: String) -> String {
+    for k in [key, oldKey] {
+        if let t = IORegistryEntryCreateCFProperty(s, k as CFString, nil, 0)?.takeRetainedValue(),
+           let v = t as? String, !v.isEmpty {
+            return String(decoding: Array(v.utf8).prefix(127), as: UTF8.self)
+        }
+    }
+    return ""
+}
+
+func productName(_ d: io_service_t) -> String { cfString(d, "kUSBProductString", "USB Product Name") }
+func serialNumber(_ d: io_service_t) -> String {
+    let s = cfString(d, "kUSBSerialNumberString", "USB Serial Number")
+    return String(decoding: Array(s.utf8).prefix(63), as: UTF8.self)
 }
 
 /// Walks HP USB devices; calls `fn` for each LEDM interface (index into
 /// `ledmInterfaces`), and prints them when `print` is set.  `fn` returns
 /// true to stop.  Returns the number of HP devices seen.
+///
+/// Every USB device is listed and the HP ones picked by their idVendor
+/// property: IOKit's USB matching does not accept idVendor on its own as a
+/// matching key, so a match on it finds nothing.  With `allDevices`, the
+/// other USB devices are printed too (for 'list --all').
 @discardableResult
-func walkHP(pid wantPID: Int, print: Bool,
+func walkHP(pid wantPID: Int, print: Bool, allDevices: Bool = false,
             _ fn: ((io_service_t, io_service_t, Int) -> Bool)? = nil) -> Int {
-    let match = IOServiceMatching("IOUSBHostDevice") as NSMutableDictionary
-    match["idVendor"] = hpVendor
     var it: io_iterator_t = 0
-    if IOServiceGetMatchingServices(mach_port_t(0), match, &it) != KERN_SUCCESS { return 0 }
+    if IOServiceGetMatchingServices(mach_port_t(0), IOServiceMatching("IOUSBHostDevice"), &it) != KERN_SUCCESS {
+        return 0
+    }
     defer { IOObjectRelease(it) }
     var seen = 0
     var stop = false
@@ -151,17 +168,27 @@ func walkHP(pid wantPID: Int, print: Bool,
         let dev = IOIteratorNext(it)
         if dev == 0 { break }
         defer { IOObjectRelease(dev) }
-        let pid = cfNumber(dev, "idProduct")
+        let vid = cfNumber(dev, "idVendor"), pid = cfNumber(dev, "idProduct")
+        let name = productName(dev)
+        if vid != hpVendor {
+            if allDevices {
+                Swift.print("(not HP) \(name.isEmpty ? "USB device" : name) (USB "
+                            + String(format: "%04x:%04x", vid & 0xffff, pid & 0xffff) + ")")
+            }
+            continue
+        }
         if wantPID >= 0 && pid != wantPID { continue }
-        let name = cfString(dev, "USB Product Name")
-        let serial = cfString(dev, "USB Serial Number")
+        let serial = serialNumber(dev)
         seen += 1
         if print {
             Swift.print("\(name.isEmpty ? "HP device" : name) (USB 03f0:\(String(format: "%04x", pid)), "
                         + "serial \(serial.isEmpty ? "?" : serial))")
         }
+        // The interfaces hang below the device, directly or under the driver
+        // that configured it, so look at every level below it.
         var kids: io_iterator_t = 0
-        guard IORegistryEntryGetChildIterator(dev, kIOServicePlane, &kids) == KERN_SUCCESS else { continue }
+        guard IORegistryEntryCreateIterator(dev, kIOServicePlane, IOOptionBits(kIORegistryIterateRecursively),
+                                            &kids) == KERN_SUCCESS else { continue }
         defer { IOObjectRelease(kids) }
         while !stop {
             let k = IOIteratorNext(kids)
@@ -204,11 +231,14 @@ final class USBTransport: LEDMTransport {
             IOObjectRetain(intf)
             picked = intf
             pickedWhich = which
-            pickedName = cfString(dev, "USB Product Name")
+            pickedName = productName(dev)
             return false
         }
         if picked == 0 {
-            if seen == 0 { die("no HP printer found on USB.  Connect the printer with a USB cable and turn it on.") }
+            if seen == 0 {
+                die("no HP printer found on USB.  Connect the printer with a USB cable and turn it on; "
+                    + "'hpjbig-wifi list --all' shows every USB device.")
+            }
             die("the HP printer on USB has no settings interface; this tool works with the LaserJet Pro P1100w "
                 + "series and other models HP set up over USB.  'hpjbig-wifi list' shows what it has.")
         }

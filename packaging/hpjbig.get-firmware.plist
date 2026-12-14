@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Downloads the P1005/P1006/P1505 firmware from Apple's HP driver
+     package once, in the background, right after the driver is installed.
+     If the Mac is offline it tries again every 6 hours; once the firmware
+     is there each run stops at once without a word. -->
+<dict>
+	<key>Label</key>
+	<string>hpjbig.get-firmware</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Printers/hpjbig/bin/hpjbig-get-firmware</string>
+		<string>--background</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>21600</integer>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>Nice</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/Library/Logs/hpjbig-get-firmware.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/hpjbig-get-firmware.log</string>
+</dict>
+</plist>

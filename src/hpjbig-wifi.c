@@ -209,17 +209,22 @@ static int cfnum(io_service_t s, const char *key)
     return v;
 }
 
-static void cfstr(io_service_t s, const char *key, char *out, size_t n)
+/* A string property of the device itself, under its current name or the
+   older one ("kUSBProductString", then "USB Product Name"). */
+static void cfstr(io_service_t s, const char *key, const char *old_key, char *out, size_t n)
 {
     out[0] = 0;
-    CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
-    CFTypeRef t = IORegistryEntrySearchCFProperty(s, kIOServicePlane, k, NULL,
-                                                  kIORegistryIterateRecursively | kIORegistryIterateParents);
-    CFRelease(k);
-    if (t && CFGetTypeID(t) == CFStringGetTypeID())
-        CFStringGetCString((CFStringRef)t, out, (CFIndex)n, kCFStringEncodingUTF8);
-    if (t) CFRelease(t);
+    for (int i = 0; i < 2 && !out[0]; i++) {
+        CFStringRef k = CFStringCreateWithCString(NULL, i ? old_key : key, kCFStringEncodingUTF8);
+        CFTypeRef t = IORegistryEntryCreateCFProperty(s, k, NULL, 0);
+        CFRelease(k);
+        if (t && CFGetTypeID(t) == CFStringGetTypeID())
+            CFStringGetCString((CFStringRef)t, out, (CFIndex)n, kCFStringEncodingUTF8);
+        if (t) CFRelease(t);
+    }
 }
+#define PRODUCT_NAME(d, buf) cfstr(d, "kUSBProductString", "USB Product Name", buf, sizeof(buf))
+#define SERIAL_NUMBER(d, buf) cfstr(d, "kUSBSerialNumberString", "USB Serial Number", buf, sizeof(buf))
 
 static void usb_drain(usb_ctx *c)
 {
@@ -267,27 +272,35 @@ static void usb_close(xport_t *x)
  * stop.  Returns the number of HP printers seen. */
 typedef int (*if_fn)(io_service_t dev, io_service_t intf, int which, void *arg);
 
-static int walk_hp(int want_pid, if_fn fn, void *arg, int print)
+/* Every USB device is listed and the HP ones picked by their idVendor
+   property: IOKit's USB matching does not accept idVendor on its own as a
+   matching key, so a match on it finds nothing.  When all_devices is set,
+   the other USB devices are printed too (for 'list --all'). */
+static int walk_hp(int want_pid, if_fn fn, void *arg, int print, int all_devices)
 {
-    CFMutableDictionaryRef m = IOServiceMatching("IOUSBHostDevice");
-    int vid = HP_VENDOR;
-    CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &vid);
-    CFDictionarySetValue(m, CFSTR("idVendor"), n);
-    CFRelease(n);
     io_iterator_t it;
-    if (IOServiceGetMatchingServices(MACH_PORT_NULL, m, &it) != KERN_SUCCESS) return 0;
+    if (IOServiceGetMatchingServices(MACH_PORT_NULL, IOServiceMatching("IOUSBHostDevice"), &it) != KERN_SUCCESS)
+        return 0;
     int seen = 0, stop = 0;
     io_service_t dev;
     while (!stop && (dev = IOIteratorNext(it))) {
-        int pid = cfnum(dev, "idProduct");
-        if (want_pid >= 0 && pid != want_pid) { IOObjectRelease(dev); continue; }
+        int vid = cfnum(dev, "idVendor"), pid = cfnum(dev, "idProduct");
         char name[128], serial[64];
-        cfstr(dev, "USB Product Name", name, sizeof(name));
-        cfstr(dev, "USB Serial Number", serial, sizeof(serial));
+        PRODUCT_NAME(dev, name);
+        if (vid != HP_VENDOR) {
+            if (all_devices)
+                printf("(not HP) %s (USB %04x:%04x)\n", name[0] ? name : "USB device", vid & 0xffff, pid & 0xffff);
+            IOObjectRelease(dev);
+            continue;
+        }
+        if (want_pid >= 0 && pid != want_pid) { IOObjectRelease(dev); continue; }
+        SERIAL_NUMBER(dev, serial);
         seen++;
         if (print) printf("%s (USB 03f0:%04x, serial %s)\n", name[0] ? name : "HP device", pid, serial[0] ? serial : "?");
+        /* The interfaces hang below the device, directly or under the
+           driver that configured it, so look at every level below it. */
         io_iterator_t kids;
-        if (IORegistryEntryGetChildIterator(dev, kIOServicePlane, &kids) == KERN_SUCCESS) {
+        if (IORegistryEntryCreateIterator(dev, kIOServicePlane, kIORegistryIterateRecursively, &kids) == KERN_SUCCESS) {
             io_service_t k;
             while (!stop && (k = IOIteratorNext(kids))) {
                 if (IOObjectConformsTo(k, "IOUSBHostInterface")) {
@@ -321,16 +334,16 @@ static int pick_first(io_service_t dev, io_service_t intf, int which, void *arg)
     IOObjectRetain(intf);
     p->intf = intf;
     p->which = which;
-    cfstr(dev, "USB Product Name", p->name, sizeof(p->name));
+    PRODUCT_NAME(dev, p->name);
     return 0;
 }
 
 static int open_usb(xport_t *x, int pid)
 {
     pick_t p = { 0, 99, "" };
-    int seen = walk_hp(pid, pick_first, &p, 0);
+    int seen = walk_hp(pid, pick_first, &p, 0, 0);
     if (!p.intf) {
-        if (!seen) die("no HP printer found on USB.  Connect the printer with a USB cable and turn it on.");
+        if (!seen) die("no HP printer found on USB.  Connect the printer with a USB cable and turn it on; 'hpjbig-wifi list --all' shows every USB device.");
         die("the HP printer on USB has no settings interface; this tool works with the LaserJet Pro P1100w series and other models HP set up over USB.  'hpjbig-wifi list' shows what it has.");
     }
     IOCFPlugInInterface **plug = NULL;
@@ -368,10 +381,10 @@ static int open_usb(xport_t *x, int pid)
     return 0;
 }
 
-static int cmd_list(int pid)
+static int cmd_list(int pid, int all)
 {
-    if (!walk_hp(pid, NULL, NULL, 1)) {
-        printf("No HP printer found on USB.\n");
+    if (!walk_hp(pid, NULL, NULL, 1, all)) {
+        printf("No HP printer found on USB.%s\n", all ? "" : "  'hpjbig-wifi list --all' shows every USB device.");
         return 1;
     }
     return 0;
@@ -383,7 +396,7 @@ static int open_usb(xport_t *x, int pid)
     die("USB needs macOS; use --host ADDRESS to reach the printer over the network");
     return -1;
 }
-static int cmd_list(int pid) { (void)pid; die("listing USB printers needs macOS"); return 1; }
+static int cmd_list(int pid, int all) { (void)pid; (void)all; die("listing USB printers needs macOS"); return 1; }
 #endif
 
 /* ------------------------------------------------------------ HTTP */
@@ -812,7 +825,7 @@ static void usage(void)
 {
     fprintf(stderr,
         "usage: hpjbig-wifi [options] list | status | scan | join NETWORK\n"
-        "  list            HP printers on USB and their interfaces\n"
+        "  list            HP printers on USB and their interfaces (--all: every USB device)\n"
         "  status          the printer's Wi-Fi network and address\n"
         "  scan            networks the printer can see\n"
         "  join NETWORK    join a network; asks for its password\n"
@@ -829,7 +842,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *host = NULL, *sec = NULL, *cmd = NULL, *ssid = NULL;
-    int pid = -1, pw_stdin = 0, wait_s = 90;
+    int pid = -1, pw_stdin = 0, wait_s = 90, all = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--host") && i + 1 < argc) host = argv[++i];
@@ -837,6 +850,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--security") && i + 1 < argc) sec = argv[++i];
         else if (!strcmp(a, "--password-stdin")) pw_stdin = 1;
         else if (!strcmp(a, "--wait") && i + 1 < argc) wait_s = atoi(argv[++i]);
+        else if (!strcmp(a, "--all")) all = 1;
         else if (!strcmp(a, "-v")) Verbose++;
         else if (!strcmp(a, "-vv")) Verbose += 2;
         else if (!strcmp(a, "-h") || !strcmp(a, "--help")) usage();
@@ -847,7 +861,7 @@ int main(int argc, char **argv)
     }
     if (!cmd) usage();
     if (sec && strcasecmp(sec, "wpa") && strcasecmp(sec, "wep") && strcasecmp(sec, "none")) usage();
-    if (!strcmp(cmd, "list")) return cmd_list(pid);
+    if (!strcmp(cmd, "list")) return cmd_list(pid, all);
 
     xport_t x;
     memset(&x, 0, sizeof(x));

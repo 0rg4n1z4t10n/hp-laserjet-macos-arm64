@@ -6,9 +6,10 @@ if [ "$(id -u)" != 0 ]; then
     exit 1
 fi
 launchctl bootout system/hpjbig.firmwared 2>/dev/null || true
-rm -f /Library/LaunchDaemons/hpjbig.firmwared.plist
+launchctl bootout system/hpjbig.get-firmware 2>/dev/null || true
+rm -f /Library/LaunchDaemons/hpjbig.firmwared.plist /Library/LaunchDaemons/hpjbig.get-firmware.plist
 rm -f /Library/Printers/PPDs/Contents/Resources/hpjbig-*.ppd.gz
 rm -rf /Library/Printers/hpjbig
-rm -f /Library/Logs/hpjbig-firmwared.log
+rm -f /Library/Logs/hpjbig-firmwared.log /Library/Logs/hpjbig-get-firmware.log
 pkgutil --forget hpjbig.driver >/dev/null 2>&1 || true
 echo "hpjbig driver removed."

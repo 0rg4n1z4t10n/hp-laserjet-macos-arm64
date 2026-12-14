@@ -173,3 +173,26 @@ echo "== firmware candidates"
 echo
 echo "== firmware extraction test"
 "$ROOT/scripts/hpjbig-get-firmware" --from "$X" --dest "$WORK/fw" --arm2hpdl "$ROOT/build/arm2hpdl" 2>&1 || echo "(firmware extraction failed)"
+
+echo
+echo "== how HP's driver reported paper, status and supplies (P1100 and P1005 families)"
+for m in 'HP LaserJet Professional P1102w' 'HP LaserJet P1005'; do
+    p=$(awk -F'\t' -v m="$m" 'index($0, m) { print $4; exit }' "$WORK/ppd-filters.txt")
+    [ -n "$p" ] || continue
+    echo "-- ${p#"$X"/} (keywords outside the option lists)"
+    { gzip -dc "$p" 2>/dev/null || cat "$p"; } | LC_ALL=C grep -a -E '^\*(AP|cups|HP|hp|Product|1284)' | grep -v -E '^\*(HP|hp)[A-Za-z]* [^:]*/' | sed 's/^/   /' | head -60
+done
+echo "-- status words in HP's filters and command filters:"
+find "$X" -type f \( -name rasterToHPZJS -o -name commandToHPZJS -o -name rastertozjs -o -name usbink \) | while IFS= read -r f; do
+    echo "   ${f#"$X"/}:"
+    strings -a "$f" | LC_ALL=C grep -E 'STATE:|ATTR:|marker|media-|toner|door|jam|offline|PJL|USTATUS|DevMgmt|IoMgmt|\.xml|cupsBackChannel|cupsSideChannel|ReportLevels|PrintSelfTestPage|Clean|AutoConfigure|IOUSB|kIO|INFO ' \
+        | sort -u | head -80 | sed 's/^/      /'
+    echo "      (linked: $(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}' | xargs -n1 basename 2>/dev/null | tr '\n' ' '))"
+done
+echo "-- the P1100 utility: how it finds the printer and sets up Wi-Fi:"
+find "$X" -type d -name 'HP LaserJet Professional Utility.app' | while IFS= read -r a; do
+    /usr/libexec/PlistBuddy -c Print "$a/Contents/Info.plist" 2>/dev/null | head -40 | sed 's/^/   /'
+    exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$a/Contents/Info.plist" 2>/dev/null)
+    strings -a "$a/Contents/MacOS/$exe" | LC_ALL=C grep -E 'DevMgmt|IoMgmt|\.xml|Wireless|Wifi|WiFi|SSID|ssid|PJL|IOUSB|cups|lpoptions|printer-|ppd|APPrinter' \
+        | sort -u | head -80 | sed 's/^/      /'
+done

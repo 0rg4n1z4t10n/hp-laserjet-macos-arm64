@@ -19,7 +19,7 @@ setvbuf(stdout, nil, _IOLBF, 0)
 func usage() -> Never {
     FileHandle.standardError.write(Data("""
     usage: hpjbig-wifi [options] list | status | scan | join NETWORK
-      list            HP printers on USB and their interfaces
+      list            HP printers on USB and their interfaces (--all: every USB device)
       status          the printer's Wi-Fi network and address
       scan            networks the printer can see
       join NETWORK    join a network; asks for its password
@@ -63,9 +63,9 @@ func pad(_ s: String, _ n: Int) -> String {
 
 // MARK: commands
 
-func cmdList(pid: Int) -> Int32 {
-    if walkHP(pid: pid, print: true) == 0 {
-        print("No HP printer found on USB.")
+func cmdList(pid: Int, all: Bool) -> Int32 {
+    if walkHP(pid: pid, print: true, allDevices: all) == 0 {
+        print("No HP printer found on USB." + (all ? "" : "  'hpjbig-wifi list --all' shows every USB device."))
         return 1
     }
     return 0
@@ -191,7 +191,7 @@ func cmdJoin(_ c: LEDMClient, ssid: String, security: String?, passwordStdin: Bo
 // MARK: main
 
 var host: String? = nil, security: String? = nil, command: String? = nil, ssid: String? = nil
-var pid = -1, passwordStdin = false, wait = 90, verbose = 0
+var pid = -1, passwordStdin = false, wait = 90, verbose = 0, listAll = false
 var argv = Array(CommandLine.arguments.dropFirst())
 var i = 0
 while i < argv.count {
@@ -202,6 +202,7 @@ while i < argv.count {
     else if a == "--security" && hasNext { i += 1; security = argv[i] }
     else if a == "--password-stdin" { passwordStdin = true }
     else if a == "--wait" && hasNext { i += 1; wait = atoiC(argv[i]) }
+    else if a == "--all" { listAll = true }
     else if a == "-v" { verbose += 1 }
     else if a == "-vv" { verbose += 2 }
     else if a == "-h" || a == "--help" { usage() }
@@ -213,7 +214,7 @@ while i < argv.count {
 }
 guard let cmd = command else { usage() }
 if let s = security, !["wpa", "wep", "none"].contains(s.lowercased()) { usage() }
-if cmd == "list" { exit(cmdList(pid: pid)) }
+if cmd == "list" { exit(cmdList(pid: pid, all: listAll)) }
 
 let transport: LEDMTransport = host.map { TCPTransport(spec: $0) } ?? USBTransport(pid: pid, verbose: verbose)
 let client = LEDMClient(transport: transport)

@@ -23,7 +23,7 @@ install -m 0755 scripts/hpjbig-get-firmware packaging/hpjbig-uninstall $S/hpjbig
 install -m 0644 LICENSE "$P/LICENSE.txt"
 install -m 0644 README.md "$P/README.md"
 touch "$P/firmware/.keep"
-install -m 0644 packaging/hpjbig.firmwared.plist "$STAGE/Library/LaunchDaemons/"
+install -m 0644 packaging/hpjbig.firmwared.plist packaging/hpjbig.get-firmware.plist "$STAGE/Library/LaunchDaemons/"
 
 python3 -I scripts/gen-ppds.py "$VERSION" "$B/ppd"
 for f in "$B"/ppd/*.ppd; do

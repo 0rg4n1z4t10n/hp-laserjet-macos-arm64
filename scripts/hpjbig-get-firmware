@@ -12,6 +12,10 @@
 # P1009) and sihpP1505.dl (P1505), from HP1005.acl, HP1006.acl and
 # HP1505.acl in Apple's package.
 #
+# The installer runs this once in the background (the hpjbig.get-firmware
+# launchd job), so the firmware is normally there before the printer is
+# first plugged in; run it by hand only to retry or to use a file you have.
+#
 # Usage: sudo hpjbig-get-firmware [--from FILE] [--dest DIR] [--force] [--list]
 #   --from FILE  use a file you already have: Apple's HewlettPackardPrinterDrivers
 #                .dmg or .pkg, an expanded package folder, or a firmware file
@@ -19,6 +23,8 @@
 #   --dest DIR   install somewhere else (for testing)
 #   --force      replace firmware that is already installed
 #   --list       only list the firmware candidates found in the source
+#   --background as the launchd job runs it: silent when the firmware is
+#                already installed, no progress bar
 set -euo pipefail
 
 DMG_URL="https://updates.cdn-apple.com/2021/macos/071-46903-20211101-0BD2764A-901C-41BA-9573-C17B8FDC4D90/HewlettPackardPrinterDrivers.dmg"
@@ -29,6 +35,7 @@ WANT="P1005 P1006 P1505"
 FROM=""
 FORCE=0
 LIST=0
+BACKGROUND=0
 
 log() { echo "hpjbig-get-firmware: $*" >&2; }
 die() { log "$*"; exit 1; }
@@ -39,6 +46,7 @@ while [ $# -gt 0 ]; do
         --dest) DEST=$2; shift 2 ;;
         --force) FORCE=1; shift ;;
         --list) LIST=1; shift ;;
+        --background) BACKGROUND=1; shift ;;
         --arm2hpdl) ARM2HPDL=$2; shift 2 ;;
         -h|--help) sed -n '2,/^set -e/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $1" ;;
@@ -55,9 +63,10 @@ if [ "$LIST" = 0 ] && [ "$FORCE" = 0 ]; then
     missing=0
     for m in $WANT; do [ -s "$DEST/sihp$m.dl" ] || missing=1; done
     if [ $missing = 0 ]; then
-        log "firmware already installed in $DEST (use --force to replace it)"
+        [ "$BACKGROUND" = 1 ] || log "firmware already installed in $DEST (use --force to replace it)"
         exit 0
     fi
+    [ "$BACKGROUND" = 0 ] || log "$(date '+%Y-%m-%d %H:%M:%S') getting the printer firmware"
 fi
 
 WORK=$(mktemp -d /tmp/hpjbig-fw.XXXXXX)
@@ -95,7 +104,8 @@ open_dmg() { # open_dmg DMG
 SRC_DIR=""
 if [ -z "$FROM" ]; then
     log "downloading Apple's HP Printer Drivers package (about 600 MB)"
-    curl -fL --retry 3 --progress-bar -o "$WORK/hp.dmg" "$DMG_URL" \
+    progress=--progress-bar; [ "$BACKGROUND" = 0 ] || progress=-sS
+    curl -fL --retry 3 "$progress" -o "$WORK/hp.dmg" "$DMG_URL" \
         || die "download failed"
     open_dmg "$WORK/hp.dmg"
     rm -f "$WORK/hp.dmg"

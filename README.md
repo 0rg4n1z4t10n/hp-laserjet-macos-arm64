@@ -117,9 +117,12 @@ utility did for the P1100w series. The rest is left out:
 These printers forget their firmware when switched off, and the computer has
 to send it each time they're switched on. The firmware belongs to HP and
 isn't part of this project. The driver gets it from Apple's own copy of the
-HP drivers: on first use it downloads Apple's package (about 600 MB) from
-Apple's servers, checks that Apple signed it, and copies out only the
-firmware. To do this once right after installing:
+HP drivers: right after installing, the installer starts a background job
+that downloads Apple's package (about 600 MB) from Apple's servers, checks
+that Apple signed it, copies out only the firmware and deletes the rest.
+Its log is `/Library/Logs/hpjbig-get-firmware.log`. If the Mac was offline,
+it tries again every 6 hours until it has the firmware, and after that it
+does nothing. To get it straight away by hand instead:
 
 ```
 sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware
