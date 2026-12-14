@@ -412,9 +412,26 @@ static struct image load_image(const char *path, bool main_exe)
     if (main_exe && lo % HPAGE == 0)
         kr = mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED);
     if (kr != KERN_SUCCESS) {
-        if (!pie)
-            die("%s must load at %#llx, which this Mac reserves for itself (%s); it is an older, "
-                "non-relocatable program", path, (unsigned long long)lo, mach_error_string(kr));
+        if (!pie) {
+            /* Older programs (not PIE) were linked to load at 0x100000000, which an arm64
+               process can't use (the kernel keeps the low 4 GB for itself). x86_64 code only
+               reaches its own data RIP-relative, so the image can move as long as the linker
+               left rebase information for the pointers in its data; dyld applies it once it
+               sees the image is not where it was linked. */
+            bool fixups = false;
+            struct load_command *c = (struct load_command *)(mh + 1);
+            for (uint32_t i = 0; i < mh->ncmds; i++, c = (struct load_command *)((uint8_t *)c + c->cmdsize)) {
+                if ((c->cmd == LC_DYLD_INFO || c->cmd == LC_DYLD_INFO_ONLY) &&
+                    ((struct dyld_info_command *)c)->rebase_size)
+                    fixups = true;
+                if (c->cmd == LC_DYLD_CHAINED_FIXUPS) fixups = true;
+            }
+            if (!fixups)
+                die("%s must load at %#llx, which this Mac reserves for itself, and it carries no "
+                    "information for moving it elsewhere", path, (unsigned long long)lo);
+            TRACE("%s is not PIE; moving it away from %#llx and letting dyld rebase it\n",
+                  path, (unsigned long long)lo);
+        }
         at = 0;
         kr = mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_ANYWHERE);
         if (kr) die("no memory for %s", path);

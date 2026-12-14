@@ -22,13 +22,15 @@ cc -arch x86_64 -O1 -o "$B/hello" v1/emu/tests/hello.c || exit 1
 cc -arch x86_64 -O1 -fobjc-arc -framework Foundation -o "$B/hello-objc" v1/emu/tests/hello.m || exit 1
 
 FAILS=0
+# macOS has no timeout(1); an alarm set before exec survives it and kills the program.
+limit() { local secs=$1; shift; perl -e 'alarm shift; exec @ARGV or die "exec: $!\n"' "$secs" "$@"; }
 run() {     # run NAME TIMEOUT PROGRAM ARGS...: run it under hpv1-x86, keep a trace
     local name=$1 secs=$2; shift 2
     echo "== $name"
     local t0=$SECONDS
-    timeout "$secs" "$B/hpv1-x86" "$@" > "$B/$name.out" 2> "$B/$name.err" < /dev/null
+    limit "$secs" "$B/hpv1-x86" "$@" > "$B/$name.out" 2> "$B/$name.err" < /dev/null
     local rc=$?
-    HPV1_X86_TRACE=1 timeout "$secs" "$B/hpv1-x86" "$@" > /dev/null 2> "$B/$name.trace" < /dev/null
+    HPV1_X86_TRACE=1 limit "$secs" "$B/hpv1-x86" "$@" > /dev/null 2> "$B/$name.trace" < /dev/null
     echo "exit $rc in $((SECONDS - t0)) s (twice, once traced); stdout:"
     head -c 3000 "$B/$name.out"; echo
     echo "-- stderr:"; tail -c 3000 "$B/$name.err"; echo
@@ -56,7 +58,11 @@ if [ -n "${HP_DMG:-}" ]; then
     rm -rf "$X"
     ZJS=/Library/Printers/hp/laserjet/hplaserjetzjs.bundle/Contents/MacOS/rasterToHPZJS
     P1100=/Library/Printers/hp/laserjet/p1100_1560_1600series/hpRaster.bundle/Contents/MacOS/rastertozjs
-    for f in "$ZJS" "$P1100"; do otool -hv -arch x86_64 "$f" | tail -1; done
+    for f in "$ZJS" "$P1100"; do
+        otool -hv -arch x86_64 "$f" | tail -1
+        otool -l -arch x86_64 "$f" | grep -A11 -E "cmd LC_DYLD_(INFO|CHAINED)" | grep -E "cmd |rebase_size|bind_size"
+        xcrun dyld_info -arch x86_64 -fixups "$f" 2>/dev/null | head -8
+    done
     run hp-rasterToHPZJS-usage 300 "$ZJS"
     run hp-rastertozjs-usage 300 "$P1100"
 fi
