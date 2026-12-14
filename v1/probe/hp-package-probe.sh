@@ -131,6 +131,9 @@ grep -E '/(filter|backend)/|\.(driver|filter|bundle|plugin)/Contents/(MacOS|Reso
 log "copying HP's files where the package would put them"
 sudo mkdir -p /Library/Printers/hp
 sudo ditto "$P/Library/Printers/hp" /Library/Printers/hp && echo "/Library/Printers/hp: ok"
+# As the installer would leave them: owned by root, writable only by root
+# (cupsd refuses to run a filter anyone else could change).
+sudo chown -R root:wheel /Library/Printers/hp && sudo chmod -R go-w /Library/Printers/hp
 sudo mkdir -p /Library/Printers/PPDs/Contents/Resources
 sudo ditto "$P/Library/Printers/PPDs/Contents/Resources" /Library/Printers/PPDs/Contents/Resources && echo "PPDs: ok"
 [ -d "$P/Library/Image Capture" ] && sudo ditto "$P/Library/Image Capture" "/Library/Image Capture" && echo "Image Capture: ok"
@@ -166,27 +169,29 @@ done
 log "printing through CUPS with HP's own printer files"
 sudo cupsctl --debug-logging || true
 PPDDIR=/Library/Printers/PPDs/Contents/Resources
-# One printer per kind of HP driver: name, a NickName to look for.
-cat > "$WORK/queues.txt" <<'EOF'
-P1102w	HP LaserJet Professional P1100w
-P1005	HP LaserJet P1005,
-M1132	HP LaserJet Professional M1130 MFP
-CLJ2600	HP Color LaserJet 2600
-CP1025	HP LaserJet CP1025,
-M125	HP LaserJet Pro MFP M125-M126
-LJ1010	hp LaserJet 1010
-P2055	HP LaserJet P2050 Series
-DJ1000	Deskjet 1000
-OJ6500	Officejet 6500
-PS-B110	Photosmart Plus B210
-DJT1100	Designjet T1100
-EOF
+# One printer per kind of HP driver: a name, and a pattern that picks the
+# first HP printer file containing it.
+cat > "$WORK/queues.txt" <<'EOF2'
+P1102w	NickName: "HP LaserJet Professional P1100w
+P1005	NickName: "HP LaserJet P1005,
+M1132	NickName: "HP LaserJet Professional M1130 MFP
+CLJ2600	NickName: "HP Color LaserJet 2600
+CP1025	NickName: "HP LaserJet CP1025,
+M125	NickName: "HP LaserJet Pro MFP M125-M126
+LJ1010	NickName: "hp LaserJet 1010
+PostScript	hpPostProcessing
+Deskjet	Deskjet.driver
+Inkjet4	Inkjet4.driver
+Photosmart	Photosmart.driver
+Designjet	Designjet1Raster
+Fax	rastertofax
+EOF2
 port=9100
 while IFS=$'\t' read -r name nick; do
     ppd=$(for p in "$PPDDIR"/*; do
-        { gzip -dc "$p" 2>/dev/null || cat "$p"; } | LC_ALL=C grep -a -q "^\*NickName: *\"$nick" && { echo "$p"; break; }
+        { gzip -dc "$p" 2>/dev/null || cat "$p"; } | LC_ALL=C grep -a -q -F "$nick" && { echo "$p"; break; }
     done)
-    if [ -z "$ppd" ]; then echo "-- $name: no HP printer file with NickName \"$nick\""; continue; fi
+    if [ -z "$ppd" ]; then echo "-- $name: no HP printer file contains \"$nick\""; continue; fi
     q=hpv1_$name; cap=$OUT/$name.cap; : > "$cap"
     python3 -I tests/listen.py "$port" "$cap" 200 &
     lpid=$!
@@ -214,6 +219,8 @@ while IFS=$'\t' read -r name nick; do
     port=$((port + 1))
 done < "$WORK/queues.txt"
 echo "-- filter messages and errors from cupsd (HP programs, sandbox, Rosetta):"
+sudo log show --last 60m --style compact --predicate 'process == "cupsd" OR senderImagePath CONTAINS "/Library/Printers/hp"' 2>/dev/null \
+    | grep -iE 'hpv1_|/Library/Printers/hp' | grep -iE 'error|crash|deny|rosetta|exited|stopped|signal|STATE:|Started' | head -150
 sudo grep -E 'hpv1_' /var/log/cups/error_log 2>/dev/null \
     | grep -iE 'ERROR|crash|sandbox|deny|rosetta|oah|exited|stopped|signal|STATE:|Started filter|Started backend' \
     | sed -E 's/^[A-Z] \[[^]]*\] //' | head -250
