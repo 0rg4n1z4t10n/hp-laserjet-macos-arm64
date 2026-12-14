@@ -6,7 +6,7 @@
 # uploaded: HP's files are not ours to redistribute.
 #
 # Usage: scripts/inventory-hp-package.sh [DMG]
-set -euo pipefail
+set -u   # keep going: this is a report, and `| head` can trip pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 URL=$(sed -n 's/^DMG_URL="\(.*\)"$/\1/p' "$ROOT/scripts/hpjbig-get-firmware")
@@ -18,16 +18,16 @@ DMG=${1:-}
 if [ -z "$DMG" ]; then
     DMG=$WORK/hp.dmg
     echo "== downloading $URL"
-    curl -fL --retry 3 -sS -o "$DMG" "$URL"
+    curl -fL --retry 3 -sS -o "$DMG" "$URL" || exit 1
 fi
 echo "== dmg: $(wc -c < "$DMG" | tr -d ' ') bytes, sha256 $(shasum -a 256 "$DMG" | cut -d' ' -f1)"
 
 mkdir -p "$MNT"
-hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$DMG"
+hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$DMG" || exit 1
 PKG=$(find "$MNT" -maxdepth 2 -name '*.pkg' | head -1)
 echo "== package: $(basename "$PKG")"
 pkgutil --check-signature "$PKG" | head -8
-pkgutil --expand-full "$PKG" "$WORK/x" >/dev/null
+pkgutil --expand-full "$PKG" "$WORK/x" >/dev/null || exit 1
 hdiutil detach -quiet "$MNT"
 X=$WORK/x
 
@@ -47,27 +47,53 @@ done < "$WORK/macho.txt" | sort | uniq -c | sort -rn
 echo
 echo "== files for the LaserJet P1102 / P1005 family"
 find "$X" \( -iname '*p1102*' -o -iname '*p1005*' -o -iname '*p1006*' -o -iname '*p100x*' \
-    -o -iname '*p110x*' \) | sed "s|^$X/||" | head -60
+    -o -iname '*p110*' -o -iname '*p1007*' -o -iname '*p1008*' -o -iname '*zjs*' \
+    -o -iname '*.dl' -o -iname '*.acl' \) | sed "s|^$X/||" | head -80
 
 echo
-echo "== PPDs for these models and the filters they call"
-find "$X" -type f \( -iname '*.gz' -o -iname '*.ppd' \) \
-    \( -iname '*p1102*' -o -iname '*p1005*' -o -iname '*p1006*' \) | while read -r p; do
-    echo "-- ${p#"$X"/}"
-    { gzip -dc "$p" 2>/dev/null || cat "$p"; } | grep -E '^\*(cupsFilter2?|cupsPreFilter|NickName|1284DeviceID|APPrinterIconPath|cupsModelNumber)' | head -12
+echo "== PPDs that name these models"
+# Search PPD contents too: the P1102w may be listed under a family name.
+: > "$WORK/ppds.txt"
+find "$X" -type f -path '*PPDs*' -print0 | while IFS= read -r -d '' p; do
+    if { gzip -dc "$p" 2>/dev/null || cat "$p"; } | grep -qiE '^\*(NickName|ModelName|Product).*(P110[0-9]|P100[5-8])'; then
+        printf '%s\n' "$p" >> "$WORK/ppds.txt"
+    fi
 done
+while IFS= read -r p; do
+    echo "-- ${p#"$X"/}"
+    { gzip -dc "$p" 2>/dev/null || cat "$p"; } \
+        | grep -E '^\*(cupsFilter2?|cupsPreFilter|NickName|1284DeviceID|APPrinterIconPath|cupsModelNumber|Product)' | head -14
+done < "$WORK/ppds.txt"
 
 echo
 echo "== filters those PPDs name"
-find "$X" -type f \( -iname '*.gz' -o -iname '*.ppd' \) \
-    \( -iname '*p1102*' -o -iname '*p1005*' \) -print0 \
-    | xargs -0 -I{} sh -c 'gzip -dc "{}" 2>/dev/null || cat "{}"' \
-    | sed -n 's/^\*cupsFilter2\{0,1\}: *"[^ ]* [^ ]* \([^" ]*\).*/\1/p' | sort -u | while read -r flt; do
+while IFS= read -r p; do
+    { gzip -dc "$p" 2>/dev/null || cat "$p"; } \
+        | sed -n 's/^\*cupsFilter2\{0,1\}: *"[^ ]* [^ ]* \([^"]*\)".*/\1/p'
+done < "$WORK/ppds.txt" | sort -u | while IFS= read -r flt; do
     hits=$(find "$X" -type f -name "$(basename "$flt")" | head -3)
     if [ -z "$hits" ]; then echo "$flt: not found in the package"; continue; fi
-    for h in $hits; do
+    while IFS= read -r h; do
         echo "$flt -> ${h#"$X"/}: $(lipo -archs "$h" 2>/dev/null || file -b "$h" | cut -c1-60)"
-    done
+    done <<< "$hits"
+done
+
+echo
+echo "== driver bundles for these models"
+find "$X" -type d -name '*.bundle' \( -iname '*zjs*' -o -iname '*p11*' -o -iname '*p10*' \) | while IFS= read -r b; do
+    echo "-- ${b#"$X"/}"
+    find "$b" -type f | while IFS= read -r f; do
+        sz=$(wc -c < "$f" | tr -d ' ')
+        kind=$(lipo -archs "$f" 2>/dev/null || file -b "$f" | cut -c1-50)
+        printf '   %10s  %-50s  %s\n' "$sz" "${f#"$b"/}" "$kind"
+    done | grep -v '\.lproj/' | head -80
+done
+
+echo
+echo "== first bytes of the .acl and .dl files"
+find "$X" -type f \( -iname '*.acl' -o -iname '*.dl' \) | head -10 | while IFS= read -r f; do
+    echo "-- ${f#"$X"/} ($(wc -c < "$f" | tr -d ' ') bytes)"
+    head -c 64 "$f" | xxd | head -4
 done
 
 echo
