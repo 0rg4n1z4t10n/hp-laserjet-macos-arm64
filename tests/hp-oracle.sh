@@ -160,7 +160,9 @@ run_model() {
                     < /dev/null > "$W/in.ras" 2> "$d/raster.log"; then
                 echo "$model $name: could not make a raster with HP's printer file"; continue
             fi
-            # HP's filter.  No printer is attached: give it no back channel,
+            # HP's filter.  No printer is attached: give it no back channel
+            # (fd 3, the CUPS back channel, is closed: with it open, the
+            # filter asks for supplies and waits for an answer forever),
             # and a file device so it does not send firmware or ask for status.
             # With one page per job, once its page has ended (the decoder sees
             # the end of the page) and the file has stopped growing for
@@ -174,7 +176,7 @@ run_model() {
                 CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
                 PRINTER=oracle TMPDIR="$W" LANG=en_US.UTF-8 \
                 "$hp_flt" 1 oracle oracle 1 "media=$media" "$W/in.ras" \
-                > "$W/hp.out" 2> "$d/hp-filter.log" < /dev/null &
+                > "$W/hp.out" 2> "$d/hp-filter.log" < /dev/null 3>&- &
             hp_pid=$!
             if [ "$p" != all ]; then
                 last=-1; still=0
@@ -202,7 +204,7 @@ run_model() {
             fi
             HPJBIG_ASSUME_FIRMWARE=1 HPJBIG_FIXED_DATETIME=20260101000000 PPD=$W/ours.ppd \
                 "$B/rastertohpjbig" 1 oracle oracle 1 "media=$media" "$W/in.ras" < /dev/null \
-                > "$W/ours.out" 2> "$d/ours-filter.log"
+                > "$W/ours.out" 2> "$d/ours-filter.log" 3>&-
             rm -rf "$W/dec"; mkdir -p "$W/dec"
             for who in hp ours; do
                 # HP may use another language than its filter's name says;

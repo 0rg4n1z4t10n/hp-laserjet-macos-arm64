@@ -159,6 +159,7 @@ jobs:
           - set: p1102w-p1005
             models: HP-LaserJet-Pro-P1102w HP-LaserJet-P1005
             jobs: 2
+            verbose: 1
           - set: every-model
             models: ""
             jobs: 4
@@ -185,6 +186,7 @@ jobs:
         env:
           MODELS: ${{ matrix.models }}
           ORACLE_JOBS: ${{ matrix.jobs }}
+          ORACLE_VERBOSE: ${{ matrix.verbose }}
         run: |
           ./tests/hp-oracle.sh $MODELS
           { echo '### Comparison with the HP drivers'; echo '```'; cat build/oracle/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
