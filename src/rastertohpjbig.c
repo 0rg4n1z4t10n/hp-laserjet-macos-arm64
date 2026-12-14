@@ -1,12 +1,13 @@
 /*
  * rastertohpjbig - native CUPS raster filter for HP host-based JBIG LaserJets
  *
- * Supports two printer languages:
+ * Supports three printer languages:
  *
- *   ZjStream ("zjs")  HP LaserJet Pro P1102, P1102w, P1106, P1108, P1566,
- *                     P1606dn, M12a/w (foo2zjs "-z2" family)
- *   XQX      ("xqx")  HP LaserJet P1005, P1006, P1007, P1008, P1505
- *                     (foo2xqx family)
+ *   ZjStream ("zjs")  HP LaserJet Pro P1100 series (P1102 ... P1109, w),
+ *                     P1560, P1600 series (foo2zjs "-z2" family)
+ *   ZjStream ("zjs1") HP LaserJet 1022, M1319f, P2035 (foo2zjs "-z1")
+ *   XQX      ("xqx")  HP LaserJet P1005 ... P1009, P1505, M1005, M1120,
+ *                     P2014, Pro M1130 and M1210 series (foo2xqx family)
  *
  * It reads CUPS raster (as produced by macOS's built-in cgpdftoraster),
  * halftones it to 1 bit, compresses each page with JBIG (JBIG-KIT) and wraps
@@ -62,7 +63,8 @@
 /* Protocol constants (see third_party/foo2zjs-tools/zjs.h and xqx.h)       */
 /* ------------------------------------------------------------------------ */
 
-enum { PROTO_ZJS = 1, PROTO_XQX = 2 };
+enum { PROTO_ZJS = 1, PROTO_XQX = 2, PROTO_ZJS1 = 3 };
+#define IS_ZJS(p) ((p) == PROTO_ZJS || (p) == PROTO_ZJS1)
 
 /* ZjStream chunk types */
 enum {
@@ -112,7 +114,7 @@ enum {
 /* ------------------------------------------------------------------------ */
 
 typedef struct {
-    int  protocol;      /* PROTO_ZJS or PROTO_XQX */
+    int  protocol;      /* PROTO_ZJS (-z2), PROTO_ZJS1 (-z1) or PROTO_XQX */
     int  density;       /* 1..5 */
     int  economode;     /* 0/1 */
     int  media;         /* DMMEDIA code */
@@ -390,13 +392,16 @@ load_settings(ppd_file_t *ppd, int num_options, cups_option_t *options)
                 S.protocol = PROTO_XQX;
             else if (!strcasecmp(a->value, "zjs"))
                 S.protocol = PROTO_ZJS;
+            else if (!strcasecmp(a->value, "zjs1"))
+                S.protocol = PROTO_ZJS1;
         }
         a = ppdFindAttr(ppd, "hpjbigFirmware", NULL);
         if (a && a->value)
             snprintf(S.firmware_name, sizeof(S.firmware_name), "%s", a->value);
     }
     if ((v = cupsGetOption("hpjbig-protocol", num_options, options))) {
-        S.protocol = !strcasecmp(v, "xqx") ? PROTO_XQX : PROTO_ZJS;
+        S.protocol = !strcasecmp(v, "xqx")  ? PROTO_XQX :
+                     !strcasecmp(v, "zjs1") ? PROTO_ZJS1 : PROTO_ZJS;
     }
 
     if ((v = opt_value(ppd, num_options, options, "HPDensity"))) {
@@ -449,7 +454,7 @@ maybe_send_firmware(void)
     cups_sc_status_t st;
     char path[1024];
 
-    if (S.protocol != PROTO_XQX || !S.firmware || !S.firmware_name[0])
+    if (!S.firmware || !S.firmware_name[0])
         return;
 
     if (getenv("HPJBIG_ASSUME_FIRMWARE")) /* for tests */
@@ -530,6 +535,13 @@ start_doc(void)
         zjs_chunk(ZJT_START_DOC, 2 * 12, 2, 2 * 12);
         zjs_item(ZJI_DMCOLLATE, 0);
         zjs_item(ZJI_DMDUPLEX, 1);
+    } else if (S.protocol == PROTO_ZJS1) {
+        put_bytes("JZJZ", 4);
+        /* foo2zjs -z1: fixed reserved field 0x24; DMCOLLATE, DMDUPLEX, PAGECOUNT */
+        zjs_chunk(ZJT_START_DOC, 0x24, 3, 3 * 12);
+        zjs_item(ZJI_DMCOLLATE, 0);
+        zjs_item(ZJI_DMDUPLEX, 1);
+        zjs_item(ZJI_PAGECOUNT, 0);
     } else {
         put_bytes(",XQX", 4);
         xqx_chunk(XQX_START_DOC, 7);
@@ -546,7 +558,7 @@ start_doc(void)
 static void
 end_doc(void)
 {
-    if (S.protocol == PROTO_ZJS)
+    if (IS_ZJS(S.protocol))
         zjs_chunk(ZJT_END_DOC, 0, 0, 0);
     else
         xqx_chunk(XQX_END_DOC, 0);
@@ -569,12 +581,23 @@ static void
 write_page_zjs(const page_geom_t *g, chain_t *ch)
 {
     const int bpp = OUT_XRES / 600;
-    int nitems = 13 + (S.economode ? 1 : 0);
+    const int z1 = S.protocol == PROTO_ZJS1;
+    int nitems;
     chunk_t *c;
 
-    zjs_chunk(ZJT_START_PAGE, nitems * 12, nitems, nitems * 12);
-    if (S.economode)
-        zjs_item(ZJI_ECONOMODE, 1);
+    if (z1) {
+        /* foo2zjs -z1: always 13 items, reserved field 0x9c, ECONOMODE
+           always present, no RET */
+        nitems = 13;
+        zjs_chunk(ZJT_START_PAGE, 0x9c, nitems, nitems * 12);
+        zjs_item(ZJI_ECONOMODE, S.economode);
+    } else {
+        /* foo2zjs -z2 */
+        nitems = 13 + (S.economode ? 1 : 0);
+        zjs_chunk(ZJT_START_PAGE, nitems * 12, nitems, nitems * 12);
+        if (S.economode)
+            zjs_item(ZJI_ECONOMODE, 1);
+    }
     zjs_item(ZJI_VIDEO_X, g->real_w / bpp);
     zjs_item(ZJI_VIDEO_Y, g->h);
     zjs_item(ZJI_VIDEO_BPP, bpp);
@@ -583,7 +606,8 @@ write_page_zjs(const page_geom_t *g, chain_t *ch)
     zjs_item(ZJI_NBIE, 1);
     zjs_item(ZJI_RESOLUTION_X, 600);
     zjs_item(ZJI_RESOLUTION_Y, OUT_YRES);
-    zjs_item(ZJI_RET, 1);
+    if (!z1)
+        zjs_item(ZJI_RET, 1);
     zjs_item(ZJI_DMDEFAULTSOURCE, S.source);
     zjs_item(ZJI_DMCOPIES, 1);
     zjs_item(ZJI_DMPAPER, g->paper_code);
@@ -665,7 +689,7 @@ encode_and_write_page(const page_geom_t *g, unsigned char *bitmap)
     if (!ch.head || !ch.head->next)
         die("Internal error: JBIG encoder produced no data");
 
-    if (S.protocol == PROTO_ZJS)
+    if (IS_ZJS(S.protocol))
         write_page_zjs(g, &ch);
     else
         write_page_xqx(g, &ch);
@@ -806,7 +830,7 @@ process_page(cups_raster_t *ras, cups_page_header2_t *h, int pageno)
 #else
     paper = find_paper(NULL, w_pt, h_pt);
 #endif
-    clip = S.protocol == PROTO_ZJS ? paper->zjs : paper->xqx;
+    clip = IS_ZJS(S.protocol) ? paper->zjs : paper->xqx;
 
     /* Full page size on the output grid.  Most RIPs (macOS cgpdftoraster,
        our tests) send a raster that covers the whole sheet.  Some
@@ -972,7 +996,7 @@ main(int argc, char *argv[])
     load_settings(ppd, num_options, options);
     msg("DEBUG", "rastertohpjbig %s: protocol=%s density=%d economode=%d "
         "media=%d source=%d", HPJBIG_VERSION,
-        S.protocol == PROTO_ZJS ? "zjs" : "xqx", S.density, S.economode,
+        S.protocol == PROTO_ZJS ? "zjs" : S.protocol == PROTO_ZJS1 ? "zjs1" : "xqx", S.density, S.economode,
         S.media, S.source);
 
     if (argc == 7 && (fd = open(argv[6], O_RDONLY)) < 0)

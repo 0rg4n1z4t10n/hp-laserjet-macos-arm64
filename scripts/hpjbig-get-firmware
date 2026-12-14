@@ -1,12 +1,16 @@
 #!/bin/bash
 # hpjbig-get-firmware - install the firmware that the HP LaserJet P1005,
-# P1006, P1007 and P1008 need every time they are switched on.
+# P1006, P1007, P1008, P1505 and P1505n need every time they are switched on.
 #
 # The firmware belongs to HP and is not part of this driver.  By default
 # this script downloads Apple's last "HP Printer Drivers" package from
 # Apple's servers (about 600 MB), checks that Apple signed it, and copies
-# the P1005/P1006 firmware out of it.  Nothing else from the package is
+# the firmware out of it.  Nothing else from the package is
 # installed.
+#
+# Files installed: sihpP1005.dl (P1005, P1007), sihpP1006.dl (P1006, P1008)
+# and sihpP1505.dl (P1505, P1505n), from HP1005.acl, HP1006.acl and
+# HP1505.acl in Apple's package.
 #
 # Usage: sudo hpjbig-get-firmware [--from FILE] [--dest DIR] [--force] [--list]
 #   --from FILE  use a file you already have: Apple's HewlettPackardPrinterDrivers
@@ -21,7 +25,7 @@ DMG_URL="https://updates.cdn-apple.com/2021/macos/071-46903-20211101-0BD2764A-90
 PREFIX=/Library/Printers/hpjbig
 DEST=$PREFIX/firmware
 ARM2HPDL=$PREFIX/libexec/arm2hpdl
-WANT="P1005 P1006"
+WANT="P1005 P1006 P1505"
 FROM=""
 FORCE=0
 LIST=0
@@ -36,7 +40,7 @@ while [ $# -gt 0 ]; do
         --force) FORCE=1; shift ;;
         --list) LIST=1; shift ;;
         --arm2hpdl) ARM2HPDL=$2; shift 2 ;;
-        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,/^set -e/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -108,9 +112,9 @@ fi
 
 # Candidate files: anything named after the models, or HP "sihp" firmware.
 CANDS=$WORK/candidates.txt
-find "$SRC_DIR" -type f \( -iname '*p1005*' -o -iname '*p1006*' -o -iname '*p1007*' \
+find "$SRC_DIR" -type f \( -iname '*p1005*' -o -iname '*p1006*' -o -iname '*p1007*' -o -iname '*p1505*' \
     -o -iname '*p1008*' -o -iname 'sihp*' -o -iname '*.dl' -o -iname '*.fw' \
-    -o -iname '*.fw.gz' -o -iname 'hp100[5-8].acl' \) ! -iname '*.icns' ! -iname '*.ppd*' ! -path '*/PPDs/*' 2>/dev/null | sort > "$CANDS" || true
+    -o -iname '*.fw.gz' -o -iname 'hp1[05]0[5-8].acl' \) ! -iname '*.icns' ! -iname '*.ppd*' ! -path '*/PPDs/*' 2>/dev/null | sort > "$CANDS" || true
 
 if [ "$LIST" = 1 ]; then
     log "firmware candidates in $SRC_DIR:"

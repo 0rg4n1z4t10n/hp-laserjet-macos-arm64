@@ -76,7 +76,7 @@ jobs:
         run: |
           sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware
           ls -l /Library/Printers/hpjbig/firmware
-          for f in sihpP1005.dl sihpP1006.dl; do
+          for f in sihpP1005.dl sihpP1006.dl sihpP1505.dl; do
             test "$(head -c 2 /Library/Printers/hpjbig/firmware/$f | xxd -p)" = beef
           done
           # No printer is attached here: a scan should find nothing and exit 0.

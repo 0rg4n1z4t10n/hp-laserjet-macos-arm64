@@ -106,7 +106,7 @@ find "$X" -type f -path '*PPDs*' -print0 | while IFS= read -r -d '' p; do
     flt=$(sed -n 's/^\*cupsFilter2\{0,1\}: *"\([^"]*\)".*/\1/p' "$WORK/one.ppd" \
           | awk '$1 ~ /raster|postscript|pdf/ {print $1 ":" $NF}' | tr '\n' ' ')
     [ -n "$flt" ] || flt="(none: PostScript printer)"
-    printf '%s\t%s\tLL%s\n' "$flt" "$nick" "$lang"
+    printf '%s\t%s\tLL%s\t%s\n' "$flt" "$nick" "$lang" "$p"
 done | sort > "$WORK/ppd-filters.txt"
 echo "PPDs: $(wc -l < "$WORK/ppd-filters.txt" | tr -d ' ')"
 echo "-- PPD count per filter:"
@@ -121,6 +121,26 @@ grep -E '/cups/(Inkjet|Photosmart|Officejet|Deskjet|CompactPhotosmart)' "$WORK/p
     | awk -F'\t' '{n=split($1,a,"/"); print "   " a[n] " | " $2}'
 echo "-- PostScript models with no filter:"
 grep '^(none' "$WORK/ppd-filters.txt" | cut -f2 | sed 's/^/   /'
+
+echo
+echo "== laser PPD details (the models this driver can cover)"
+grep -E 'rasterToHPZJS|/rastertozjs|/rastertotiff|hpcp1020|Laserjet.driver|raster2pclm' "$WORK/ppd-filters.txt" | cut -f4 | sort -u | while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    echo "-- ${p#"$X"/}"
+    { gzip -dc "$p" 2>/dev/null || cat "$p"; } | LC_ALL=C grep -a -E '^\*(NickName|Product|ModelName|1284DeviceID|cupsModelNumber|cupsFilter|APDuplexRequiresFlippedMargin|cupsManualCopies|Throughput|ColorDevice|OpenUI|Default(InputSlot|Duplex|Resolution|MediaType))|acl|[Ff]irmware|FWVER' | sed 's/^/   /' | head -60
+done
+echo "-- strings in HP's ZjStream filters that name firmware:"
+find "$X" -type f \( -name rasterToHPZJS -o -name commandToHPZJS -o -name rastertozjs -o -name usbink \) | while IFS= read -r f; do
+    echo "   ${f#"$X"/}:"
+    strings -a "$f" | LC_ALL=C grep -i -E '\.acl|firmware|sihp|FWVER|P1009|P1505|1020' | sort -u | head -30 | sed 's/^/      /'
+done
+echo "-- HP LaserJet Professional Utility (P1100 series) resources:"
+find "$X" -type d -name 'HP LaserJet Professional Utility.app' | while IFS= read -r a; do
+    find "$a/Contents/Resources" -maxdepth 2 \( -name '*.nib' -o -name '*.strings' -o -name '*.plist' -o -name '*.xml' \) | sed "s|^$a/|   |" | sort | head -60
+    for s in "$a/Contents/Resources/English.lproj/Localizable.strings" "$a/Contents/Resources/en.lproj/Localizable.strings"; do
+        [ -f "$s" ] && { echo "   -- $s (first 80 lines)"; iconv -f UTF-16 -t UTF-8 "$s" 2>/dev/null | head -80 || head -80 "$s"; }
+    done
+done
 
 echo
 echo "== filter programs and their architectures"

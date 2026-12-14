@@ -60,6 +60,17 @@
 				<key>IOMatchLaunchStream</key>
 				<true/>
 			</dict>
+			<key>hpjbig.P1505</key>
+			<dict>
+				<key>IOProviderClass</key>
+				<string>IOUSBHostDevice</string>
+				<key>idVendor</key>
+				<integer>1008</integer>
+				<key>idProduct</key>
+				<integer>16151</integer>
+				<key>IOMatchLaunchStream</key>
+				<true/>
+			</dict>
 		</dict>
 	</dict>
 </dict>

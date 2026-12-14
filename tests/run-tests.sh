@@ -45,29 +45,34 @@ EOF
 # ---------------------------------------------------------------- golden
 if [ -n "${FOO2ZJS_DIR:-}" ] && [ -x "$FOO2ZJS_DIR/foo2zjs" ] && [ -x "$FOO2ZJS_DIR/foo2xqx" ]; then
     echo "== golden tests against foo2zjs ($(cd "$FOO2ZJS_DIR" && git rev-parse --short HEAD 2>/dev/null || echo unknown))"
-    # name  pt_w pt_h  px_w  px_h  code  zjs-clip        xqx-clip
-    while read -r name ptw pth pxw pxh code xu xl; do
+    # name  pt_w pt_h  px_w  px_h  code  xqx-clip  extra (e = EconoMode)
+    while read -r name ptw pth pxw pxh code xu xl extra; do
         pbm=$OUT/golden-$name.pbm
         ras=$OUT/golden-$name.ras
         $PY tests/make-pattern.py "$pxw" "$pxh" 2 > "$pbm"
-        "$B/pbmtoraster" 1200 600 "$ptw" "$pth" "$name" < "$pbm" > "$ras"
+        "$B/pbmtoraster" 1200 600 "$ptw" "$pth" "${name%-*}" < "$pbm" > "$ras"
         common="-r1200x600 -g${pxw}x${pxh} -p$code -m1 -n1 -d1 -s7 -T3"
+        opts=""
+        if [ "$extra" = e ]; then common="$common -t"; opts="HPEconoMode=True"; fi
         "$FOO2ZJS_DIR/foo2zjs" $common -z2 -P -L0 -u192x96 -l192x96 < "$pbm" > "$OUT/golden-$name.ref.zjs" 2>/dev/null
+        "$FOO2ZJS_DIR/foo2zjs" $common -z1 -P -L0 -u192x96 -l192x96 < "$pbm" > "$OUT/golden-$name.ref.zjs1" 2>/dev/null
         "$FOO2ZJS_DIR/foo2xqx" $common -u"$xu" -l"$xl" < "$pbm" > "$OUT/golden-$name.ref.xqx" 2>/dev/null
-        for p in zjs xqx; do
+        for p in zjs zjs1 xqx; do
+            case $p in zjs) ref="foo2zjs -z2";; zjs1) ref="foo2zjs -z1";; *) ref=foo2xqx;; esac
             HPJBIG_FIXED_DATETIME=20260101000000 HPJBIG_ASSUME_FIRMWARE=1 \
-                "$B/rastertohpjbig" 1 test test 1 "hpjbig-protocol=$p" "$ras" \
+                "$B/rastertohpjbig" 1 test test 1 "hpjbig-protocol=$p $opts" "$ras" \
                 > "$OUT/golden-$name.$p" 2>"$OUT/golden-$name.$p.log"
             if same_stream "$OUT/golden-$name.ref.$p" "$OUT/golden-$name.$p"; then
-                pass "golden $name $p ($(wc -c < "$OUT/golden-$name.$p" | tr -d ' ') bytes, identical to foo2${p})"
+                pass "golden $name $p ($(wc -c < "$OUT/golden-$name.$p" | tr -d ' ') bytes, identical to $ref)"
             else
-                fail "golden $name $p differs from foo2${p}"
+                fail "golden $name $p differs from $ref"
             fi
         done
         rm -f "$pbm"
     done <<'EOF'
-Letter 612 792 10200 6600 1 177x84 177x84
-A4 595 842 9920 7016 9 176x84 176x84
+Letter 612 792 10200 6600 1 177x84 177x84 -
+A4 595 842 9920 7016 9 176x84 176x84 -
+Legal-econo 612 1008 10200 8400 5 177x96 177x96 e
 EOF
 else
     echo "== golden tests skipped (set FOO2ZJS_DIR to a built foo2zjs checkout)"
