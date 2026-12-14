@@ -215,13 +215,32 @@ find "$X" -type f \( -name rasterToHPZJS -o -name commandToHPZJS -o -name raster
     awk 'NR==FNR { if ($0 ~ /media-|toner|door|cover|USTATUS DEVICE code|INFO STATUS code|STATE: none|offline/) { for (i=FNR-160;i<=FNR+40;i++) want[i]=1 } next }
          (FNR in want) { if (FNR != last+1) print "        ----"; print "        " $0; last=FNR }' "$WORK/dis.txt" "$WORK/dis.txt" | head -3000
 done
+echo "-- the P1005 family's status code (Objective-C): its status classes and the codes it compares"
+find "$X" -type f \( -name rasterToHPZJS -o -name commandToHPZJS \) | sort | while IFS= read -r f; do
+    echo "   ${f#"$X"/}:"
+    otool -arch x86_64 -oV "$f" 2>/dev/null > "$WORK/objc.txt"
+    otool -arch x86_64 -tvV "$f" 2>/dev/null > "$WORK/dis.txt"
+    echo "      methods of the status classes:"
+    awk '$1 == "name" && NF >= 3 { n=$NF } $1 == "imp" { line=$0; sub(/^ */, "", line); if (tolower(n line) ~ /status|pjl|tracker|state|response|suppl|code/) print "         " n "  " line }' "$WORK/objc.txt" | sort -u | head -150
+    echo "      status-code-sized numbers it compares (10000-59999), with the lines around them:"
+    awk 'function hex(h,   i, v) { v = 0; for (i = 3; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return v }
+         NR==FNR { if (match($0, /\$0x[0-9a-f]+,/)) { v=hex(substr($0, RSTART+1, RLENGTH-2)); if (v >= 10000 && v < 60000) for (i=FNR-6;i<=FNR+3;i++) want[i]=1 } next }
+         (FNR in want) { if (FNR != last+1) print "        ----"; print "        " $0; last=FNR }' "$WORK/dis.txt" "$WORK/dis.txt" | head -700
+done
+echo "   files beside them that may hold a status table:"
+find "$X" -path '*hplaserjetzjs.bundle/Contents/Resources/*' -type f \( -name '*.plist' -o -name '*.strings' \) | while IFS= read -r r; do
+    if plutil -convert xml1 -o - "$r" 2>/dev/null | LC_ALL=C grep -qE 'media-|toner|jam|40021|41002|PJL|[Ss]tatus'; then
+        echo "      ${r#"$X"/}:"
+        plutil -convert xml1 -o - "$r" 2>/dev/null | LC_ALL=C grep -E 'media-|toner|[Jj]am|[Pp]aper|[Dd]oor|[Cc]over|<integer>[1-5][0-9]{4}<|[Ss]tatus' | head -40 | sed 's/^/         /'
+    fi
+done
 echo "-- the messages HP's PPDs gave those states (English, and which languages)"
-for m in 'HP LaserJet Professional P1102w' 'HP LaserJet P1005'; do
+for m in 'HP LaserJet Professional P1100w' 'HP LaserJet P1005'; do
     p=$(awk -F'\t' -v m="$m" 'index($0, m) { print $4; exit }' "$WORK/ppd-filters.txt")
     [ -n "$p" ] || { echo "   (no PPD found for $m)"; continue; }
     echo "   ${p#"$X"/}:"
     { gzip -dc "$p" 2>/dev/null || cat "$p"; } > "$WORK/ppd.txt"
-    LC_ALL=C grep -a -E '^\*(cupsIPPReason|APStatusMonitorPath|cupsStatus|cupsStateReason|StatusMessage)' "$WORK/ppd.txt" | head -60 | sed 's/^/      /'
+    LC_ALL=C grep -a -E '^\*(cupsIPPReason|APStatusMonitorPath|cupsStatus|cupsStateReason|StatusMessage)|PrinterReady|OutOfPaper|InputJam|CoverOpen|ManualFeed|TonerMissing|EngineComm' "$WORK/ppd.txt" | head -60 | sed 's/^/      /'
     echo "      languages with their own: $(LC_ALL=C grep -a -oE '^\*[a-z][a-z](_[A-Z][A-Z])?\.cupsIPPReason' "$WORK/ppd.txt" | sed 's/\..*//; s/\*//' | sort -u | tr '\n' ' ')"
 done
 echo "-- the P1100 utility: how it finds the printer and sets up Wi-Fi:"
