@@ -160,6 +160,16 @@ run_model() {
                     < /dev/null > "$W/in.ras" 2> "$d/raster.log"; then
                 echo "$model $name: could not make a raster with HP's printer file"; continue
             fi
+            if [ "$p" != all ]; then
+                # rasterToHPZJS never finishes the last page of a job when no
+                # printer answers (it hangs while sending it), but the pages
+                # before it come out.  So repeat the page: the copy is the one
+                # that hangs, and the filter is stopped once the real page has
+                # ended.  The raster is a 4-byte sync word, then the page.
+                tail -c +5 "$W/in.ras" > "$W/extra.ras"
+                cat "$W/extra.ras" >> "$W/in.ras"
+                rm -f "$W/extra.ras"
+            fi
             # HP's filter.  No printer is attached: give it no back channel
             # (fd 3, the CUPS back channel, is closed: with it open, the
             # filter asks for supplies and waits for an answer forever),
