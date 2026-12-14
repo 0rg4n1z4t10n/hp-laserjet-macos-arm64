@@ -73,8 +73,11 @@ def parse_decoded(path):
     return doc
 
 
-def read_image(path):
-    """Return a uint8 array, 600x600 dpi cells holding 0..2 dots of ink."""
+def read_image(path, bpp=2):
+    """Return a uint8 array, 600x600 dpi cells holding 0..2 dots of ink.
+
+    bpp is the page's VIDEO_BPP: 2 means a 1200x600 bitmap (two dots per
+    cell), 1 means a plain 600x600 bitmap, where a dot fills its cell."""
     data = open(path, "rb").read()
     fields, pos = [], 2
     need = 2 if data[:2] == b"P4" else 3
@@ -91,9 +94,11 @@ def read_image(path):
         fields.append(int(data[start:pos]))
     pos += 1
     w, h = fields[0], fields[1]
-    if data[:2] == b"P4":                       # 1200x600, 1 = black
+    if data[:2] == b"P4":                       # 1 = black
         bpl = (w + 7) // 8
         bits = np.unpackbits(np.frombuffer(data, np.uint8, bpl * h, pos).reshape(h, bpl), axis=1)[:, :w]
+        if bpp == 1:                            # 600x600
+            return (bits * 2).astype(np.uint8)
         if w % 2:
             bits = np.pad(bits, ((0, 0), (0, 1)))
         return (bits[:, 0::2] + bits[:, 1::2]).astype(np.uint8)
@@ -174,8 +179,17 @@ for i, (a, b) in enumerate(zip(hp["pages"], us["pages"]), 1):
 hp_imgs = sorted(glob.glob(os.path.join(dec_dir, "hp-*.p?m")))
 us_imgs = sorted(glob.glob(os.path.join(dec_dir, "ours-*.p?m")))
 dots = []
+def page_bpp(doc, i):
+    if i - 1 < len(doc["pages"]):
+        pg = doc["pages"][i - 1]
+        for k in ("ZJI_VIDEO_BPP", "XQXI_VIDEO_BPP"):
+            if k in pg:
+                return int(pg[k])
+    return 2
+
+
 for i, (fa, fb) in enumerate(zip(hp_imgs, us_imgs), 1):
-    a, b = read_image(fa), read_image(fb)
+    a, b = read_image(fa, page_bpp(hp, i)), read_image(fb, page_bpp(us, i))
     dy = best_shift(a, b, 1)
     dx = best_shift(a, b, 0)
     ca, cb = overlap(a, b, dy, dx)

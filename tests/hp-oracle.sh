@@ -99,10 +99,22 @@ fi
 
 SUMMARY=$OUT/summary.txt
 : > "$SUMMARY"
-for model in "${models[@]}"; do
-    ours=ppd/$model.ppd
-    proto=$(sed -n 's/^\*hpjbigProtocol: *"\(.*\)".*/\1/p' "$ours")
-    hp_ppd=; hp_flt=
+
+pdf_pages() {   # number of pages in a PDF we made or ship
+    $PY - "$1" <<'PYEOF'
+import re, sys
+d = open(sys.argv[1], "rb").read()
+print(len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", d)) or 1)
+PYEOF
+}
+
+# One model: writes its report lines to $OUT/$model/log.txt and its summary
+# lines to $OUT/$model/summary.txt.  Each model has its own work folder, so
+# several can run at once.
+run_model() {
+    local model=$1 W=$WORK/m-$1
+    mkdir -p "$W" "$OUT/$model"
+    local ours=ppd/$model.ppd hp_ppd= hp_flt= line prod
     while IFS= read -r prod; do
         line=$(awk -F'\t' -v p="$prod" '$1 == p { print; exit }' "$WORK/hp-ppds.tsv")
         if [ -n "$line" ]; then
@@ -110,61 +122,82 @@ for model in "${models[@]}"; do
         fi
     done < <(sed -n 's/^\*Product: *"(\(.*\))".*/\1/p' "$ours")
     if [ -z "$hp_ppd" ]; then
-        echo "$model: no HP printer file names this model" | tee -a "$SUMMARY"
-        continue
+        echo "$model: no HP printer file names this model"; return
     fi
     case "$hp_flt" in /*) ;; *) hp_flt=/usr/libexec/cups/filter/$hp_flt ;; esac
     if [ ! -x "$hp_flt" ]; then
-        echo "$model: HP filter $hp_flt is missing" | tee -a "$SUMMARY"
-        continue
+        echo "$model: HP filter $hp_flt is missing"; return
     fi
-    dec=zjsdecode; [ "$proto" = xqx ] && dec=xqxdecode
-    sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" "$ours" > "$WORK/ours.ppd"
+    sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" "$ours" > "$W/ours.ppd"
+    local case pdf media pages p name d t0 who magic wd
     while read -r case pdf media; do
-        d=$OUT/$model/$case; mkdir -p "$d"
-        echo "HP printer file: $(basename "$hp_ppd"), filter $hp_flt" > "$d/info.txt"
-        if ! cupsfilter -p "$hp_ppd" -m application/vnd.cups-raster -o "media=$media" "$pdf" < /dev/null \
-                > "$WORK/in.ras" 2> "$d/raster.log"; then
-            echo "$model $case: could not make a raster with HP's printer file" | tee -a "$SUMMARY"
-            continue
-        fi
-        # HP's filter.  No printer is attached: give it no back channel, and a
-        # file device so it does not try to send firmware or ask for status.
-        t0=$(date +%s)
-        perl -e 'alarm shift; exec @ARGV' ${HP_TIMEOUT:-60} \
-        env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin PPD="$hp_ppd" DEVICE_URI=file:///dev/null \
-            CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
-            PRINTER=oracle TMPDIR="$WORK" LANG=en_US.UTF-8 \
-            "$hp_flt" 1 oracle oracle 1 "media=$media" "$WORK/in.ras" \
-            > "$WORK/hp.out" 2> "$d/hp-filter.log" < /dev/null
-        echo "exit $?, $(( $(date +%s) - t0 )) s" >> "$d/hp-filter.log"
-        if [ -n "${ORACLE_VERBOSE:-}" ]; then
-            echo "-- HP filter log ($model $case):"; head -8 "$d/hp-filter.log"; echo ...; tail -12 "$d/hp-filter.log"
-            echo "-- raster log:"; tail -5 "$d/raster.log"
-            ls -l "$WORK/in.ras" "$WORK/hp.out"
-        fi
-        HPJBIG_ASSUME_FIRMWARE=1 HPJBIG_FIXED_DATETIME=20260101000000 PPD=$WORK/ours.ppd \
-            "$B/rastertohpjbig" 1 oracle oracle 1 "media=$media" "$WORK/in.ras" < /dev/null \
-            > "$WORK/ours.out" 2> "$d/ours-filter.log"
-        rm -rf "$WORK/dec"; mkdir -p "$WORK/dec"
-        for who in hp ours; do
-            # HP may use the other language than the PPD's family name says;
-            # pick the decoder from the stream itself.
-            magic=$(LC_ALL=C grep -a -o -m1 -E 'JZJZ|,XQX' "$WORK/$who.out" | head -1)
-            wd=zjsdecode; [ "$magic" = ",XQX" ] && wd=xqxdecode
-            perl -e 'alarm shift; exec @ARGV' 60 "$B/$wd" -d "$WORK/dec/$who" \
-                < "$WORK/$who.out" > "$d/$who.decoded.txt" 2>&1 || echo "decoder exit $?" >> "$d/$who.decoded.txt"
-            if [ -n "${ORACLE_VERBOSE:-}" ]; then
-                echo "-- $who stream start ($(wc -c < "$WORK/$who.out" | tr -d ' ') bytes, magic '$magic'):"
-                xxd -l 320 "$WORK/$who.out"
-                echo "-- $who decoded ($wd):"; head -45 "$d/$who.decoded.txt"
+        # HP's rasterToHPZJS (P1005, 1022 and the like) waits about a minute
+        # for the printer after the first page and then ends the job, so it
+        # gets one page per job.  The other filter prints whole documents.
+        pages=all
+        case "$hp_flt" in *rasterToHPZJS*) pages=$(seq 1 "$(pdf_pages "$pdf")") ;; esac
+        for p in $pages; do
+            name=$case; [ "$p" = all ] || name=$case-p$p
+            d=$OUT/$model/$name; mkdir -p "$d"
+            echo "HP printer file: $(basename "$hp_ppd"), filter $hp_flt" > "$d/info.txt"
+            local range=(); [ "$p" = all ] || range=(-o "page-ranges=$p")
+            if ! cupsfilter -p "$hp_ppd" -m application/vnd.cups-raster -o "media=$media" "${range[@]}" "$pdf" \
+                    < /dev/null > "$W/in.ras" 2> "$d/raster.log"; then
+                echo "$model $name: could not make a raster with HP's printer file"; continue
             fi
-            echo "$(wc -c < "$WORK/$who.out" | tr -d ' ') bytes, $wd" > "$d/$who.size"
+            # HP's filter.  No printer is attached: give it no back channel,
+            # and a file device so it does not send firmware or ask for status.
+            t0=$(date +%s)
+            perl -e 'alarm shift; exec @ARGV' ${HP_TIMEOUT:-90} \
+            env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin PPD="$hp_ppd" DEVICE_URI=file:///dev/null \
+                CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
+                PRINTER=oracle TMPDIR="$W" LANG=en_US.UTF-8 \
+                "$hp_flt" 1 oracle oracle 1 "media=$media" "$W/in.ras" \
+                > "$W/hp.out" 2> "$d/hp-filter.log" < /dev/null
+            echo "exit $?, $(( $(date +%s) - t0 )) s" >> "$d/hp-filter.log"
+            if [ -n "${ORACLE_VERBOSE:-}" ]; then
+                echo "-- HP filter log ($model $name):"; head -8 "$d/hp-filter.log"; echo ...; tail -12 "$d/hp-filter.log"
+                echo "-- raster log:"; tail -5 "$d/raster.log"
+                ls -l "$W/in.ras" "$W/hp.out"
+            fi
+            HPJBIG_ASSUME_FIRMWARE=1 HPJBIG_FIXED_DATETIME=20260101000000 PPD=$W/ours.ppd \
+                "$B/rastertohpjbig" 1 oracle oracle 1 "media=$media" "$W/in.ras" < /dev/null \
+                > "$W/ours.out" 2> "$d/ours-filter.log"
+            rm -rf "$W/dec"; mkdir -p "$W/dec"
+            for who in hp ours; do
+                # HP may use another language than its filter's name says;
+                # pick the decoder from the stream itself.
+                magic=$(LC_ALL=C grep -a -o -m1 -E 'JZJZ|,XQX' "$W/$who.out" | head -1)
+                wd=zjsdecode; [ "$magic" = ",XQX" ] && wd=xqxdecode
+                (cd "$W/dec" && perl -e 'alarm shift; exec @ARGV' 60 "$B/$wd" -d "$W/dec/$who" \
+                    < "$W/$who.out" > "$d/$who.decoded.txt" 2>&1) || echo "decoder exit $?" >> "$d/$who.decoded.txt"
+                if [ -n "${ORACLE_VERBOSE:-}" ]; then
+                    echo "-- $who stream start ($(wc -c < "$W/$who.out" | tr -d ' ') bytes, magic '$magic'):"
+                    xxd -l 320 "$W/$who.out"
+                    echo "-- $who decoded ($wd):"; head -45 "$d/$who.decoded.txt"
+                fi
+                echo "$(wc -c < "$W/$who.out" | tr -d ' ') bytes, $wd" > "$d/$who.size"
+            done
+            $PY tests/oracle-compare.py "$d" "$W/dec" > "$d/compare.txt" 2>&1
+            echo "$model $name: $(head -1 "$d/compare.txt")"
+            sed 1d "$d/compare.txt" | sed 's/^/    /'
         done
-        $PY tests/oracle-compare.py "$d" "$WORK/dec" > "$d/compare.txt" 2>&1
-        echo "$model $case: $(head -1 "$d/compare.txt")" | tee -a "$SUMMARY"
-        sed 1d "$d/compare.txt" | sed 's/^/    /' 
     done < "$WORK/cases.txt"
+}
+
+# ORACLE_JOBS models at a time (HP's slow filter mostly waits, so this is
+# much faster than one by one).
+JOBS=${ORACLE_JOBS:-1}
+running=0
+for model in "${models[@]}"; do
+    run_model "$model" > "$OUT/$model.log" 2>&1 &
+    running=$((running + 1))
+    if [ "$running" -ge "$JOBS" ]; then wait; running=0; fi   # bash 3.2: no wait -n
+done
+wait
+for model in "${models[@]}"; do
+    cat "$OUT/$model.log"
+    grep -E "^$model[ :]" "$OUT/$model.log" >> "$SUMMARY"
 done
 log "summary"
 cat "$SUMMARY"
