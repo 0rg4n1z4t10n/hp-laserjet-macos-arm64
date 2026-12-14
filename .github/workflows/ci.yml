@@ -13,7 +13,8 @@ permissions:
 env:
   # Every build gets its own version, shown in Printers & Scanners
   # ("Driver Version") so a tester can tell which build a printer uses.
-  BUILD_NUMBER: ${{ github.run_number }}
+  # A release tag (v1.2.3) builds the plain version in the VERSION file.
+  BUILD_NUMBER: ${{ !startsWith(github.ref, 'refs/tags/v') && github.run_number || '' }}
   # Reference implementation for the golden tests.
   FOO2ZJS_SHA: 3bab462024694eb292d9f6a9ea8db97c9db9a342
 
@@ -91,7 +92,7 @@ jobs:
           v=$(plutil -extract CFBundleVersion raw "$old/Info.plist")
           sv=$(plutil -extract CFBundleShortVersionString raw "$old/Info.plist")
           echo "app version $sv ($v)"
-          [ "$v" = "$BUILD_NUMBER" ] && [ "$sv" = "$(cat VERSION)-dev.$BUILD_NUMBER" ] \
+          [ "$v" = "$GITHUB_RUN_NUMBER" ] && [ "$sv" = "$(cat VERSION)${BUILD_NUMBER:+-dev.$BUILD_NUMBER}" ] \
             || { echo "the Wi-Fi app has the wrong version"; exit 1; }
           if [ -e /Library/LaunchDaemons/hpjbig.get-firmware.plist ] \
               || sudo launchctl print system/hpjbig.get-firmware > /dev/null 2>&1; then
@@ -140,7 +141,7 @@ jobs:
           n=$(grep -c "getting the printer firmware" /Library/Logs/hpjbig-get-firmware.log)
           [ "$n" = 1 ] || { echo "the reinstall downloaded the firmware again ($n)"; exit 1; }
           sudo cat /etc/cups/ppd/hpjbig_old.ppd > now.ppd
-          VERSION=$(cat VERSION)-dev.$BUILD_NUMBER
+          VERSION=$(cat VERSION)${BUILD_NUMBER:+-dev.$BUILD_NUMBER}
           grep "^\*FileVersion: \"$VERSION\"" now.ppd
           grep '^\*cupsCommands: "ReportLevels"' now.ppd
           grep '^\*APPrinterUtilityPath' now.ppd
@@ -304,3 +305,33 @@ jobs:
       - uses: actions/checkout@v4
       - run: make build/arm2hpdl
       - run: ./scripts/inventory-hp-package.sh
+
+  # A tag v1.2.3 publishes the installer that build-test made and tested
+  # on macOS 15 as a GitHub release, with release-notes/v1.2.3.md.
+  release:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && !github.event.repository.private }}
+    needs: [build-test, swift]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches VERSION
+        run: |
+          tag=${GITHUB_REF_NAME}
+          [ "$tag" = "v$(cat VERSION)" ] || { echo "tag $tag but VERSION is $(cat VERSION)"; exit 1; }
+          test -s "release-notes/$tag.md"
+      - uses: actions/download-artifact@v4
+        with:
+          name: hpjbig-installer
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          pkg=dist/hpjbig-$(cat VERSION).pkg
+          test -f "$pkg"
+          shasum -a 256 "$pkg" | sed 's|dist/||' > dist/SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "$pkg" dist/SHA256SUMS.txt \
+            --title "hpjbig $(cat VERSION)" --notes-file "release-notes/$GITHUB_REF_NAME.md" --verify-tag
