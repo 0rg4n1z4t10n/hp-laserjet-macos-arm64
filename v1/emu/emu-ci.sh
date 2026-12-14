@@ -31,8 +31,13 @@ run() {     # run NAME TIMEOUT PROGRAM ARGS...: run it under hpv1-x86, keep a tr
     local t0=$SECONDS
     limit "$secs" "$B/hpv1-x86" "$@" > "$B/$name.out" 2> "$B/$name.err" < /dev/null
     local rc=$?
-    HPV1_X86_TRACE=1 limit "$secs" "$B/hpv1-x86" "$@" > /dev/null 2> "$B/$name.trace" < /dev/null
-    echo "exit $rc in $((SECONDS - t0)) s (twice, once traced); stdout:"
+    echo "exit $rc in $((SECONDS - t0)) s; stdout:"
+    # a traced second run when the first failed (shorter, a trace slows it down a lot)
+    : > "$B/$name.trace"
+    if [ $rc != 0 ] && [ $rc != 1 ] && [ $rc != 3 ]; then
+        local ts=$secs; [ $ts -gt 240 ] && ts=240
+        HPV1_X86_TRACE=1 limit "$ts" "$B/hpv1-x86" "$@" > /dev/null 2> "$B/$name.trace" < /dev/null
+    fi
     head -c 3000 "$B/$name.out" | LC_ALL=C tr -c '[:print:]\n' '.'; echo
     echo "-- stderr:"; tail -c 3000 "$B/$name.err"; echo
     echo "-- last system calls:"; grep -v "^  " "$B/$name.trace" | tail -25
@@ -107,7 +112,7 @@ if [ -n "${HP_DMG:-}" ]; then
         limit 600 arch -x86_64 "$f" 1 test test 1 media=Letter "$B/$n.ras" \
             > "$B/$n-rosetta.prn" 2> "$B/$n-rosetta.err" < /dev/null 3>&-
         echo "Rosetta: exit $? in $((SECONDS - t0)) s, $(wc -c < "$B/$n-rosetta.prn") bytes"
-        run "hp-$n-page" 1200 "$f" 1 test test 1 media=Letter "$B/$n.ras"; local rc=$?
+        run "hp-$n-page" 600 "$f" 1 test test 1 media=Letter "$B/$n.ras"; local rc=$?
         local a b
         a=$(shasum -a 256 < "$B/$n-rosetta.prn"); b=$(shasum -a 256 < "$B/hp-$n-page.out")
         echo "Rosetta $a"; echo "hpv1-x86 $b ($(wc -c < "$B/hp-$n-page.out") bytes)"

@@ -241,7 +241,8 @@ struct tstate {
     struct range pending_[256];
     int npending_;
     uint64_t retry_addr_;
-    uint64_t wq_self, wq_stack; bool bridged, br_done; uint64_t br_list, br_n;             /* a pool thread's pthread and stack bottom */
+    uint64_t wq_self, wq_stack; bool bridged, br_done; uint64_t br_list, br_n;
+    volatile long last_sc; volatile uint64_t last_a0, last_a1, last_rip; volatile bool in_host;             /* a pool thread's pthread and stack bottom */
     mach_port_t port;
     struct tstate *next;
 };
@@ -673,6 +674,7 @@ struct hostret { uint64_t x0, x1; bool err; };
 /* A BSD system call (num > 0) or a Mach trap (num < 0), straight to the kernel. */
 static struct hostret host_call(long num, const uint64_t a[8])
 {
+    if (ts) { ts->last_sc = num; ts->last_a0 = a[0]; ts->last_a1 = a[1]; ts->in_host = true; }
     register uint64_t x0 __asm__("x0") = a[0];
     register uint64_t x1 __asm__("x1") = a[1];
     register uint64_t x2 __asm__("x2") = a[2];
@@ -689,6 +691,7 @@ static struct hostret host_call(long num, const uint64_t a[8])
                      :
                      : "memory", "cc", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x17");
     struct hostret r = { x0, x1, num > 0 && carry };
+    if (ts) ts->in_host = false;
     return r;
 }
 
@@ -827,6 +830,7 @@ static uint32_t wq_flags(uint64_t prio)
 /* wait (without the lock) for work; returns the request's priority */
 static uint64_t wq_wait(void)
 {
+    ts->last_sc = 0; ts->in_host = true;
     pthread_mutex_lock(&wq_m);
     wq_idle++;
     while (wq_count == 0) pthread_cond_wait(&wq_c, &wq_m);
@@ -835,6 +839,7 @@ static uint64_t wq_wait(void)
     wq_head = (wq_head + 1) % 1024;
     wq_count--;
     pthread_mutex_unlock(&wq_m);
+    ts->in_host = false;
     return prio;
 }
 
@@ -1196,6 +1201,7 @@ static void hook_syscall(uc_engine *u, void *user)
     bool err = false;
     bool handled = true;
     bool keep_regs = false;
+    { uint64_t rip; uc_reg_read(uc, UC_X86_REG_RIP, &rip); ts->last_rip = rip; }
 
     if (cls == SC_MDEP) {
         if (num == 3) {                         /* thread_fast_set_cthread_self */
@@ -1554,6 +1560,25 @@ static void dump_state(const char *why)
     fputc('\n', stderr);
 }
 
+/* the run took too long: say where every thread is */
+static void on_alarm(int sig)
+{
+    char b[256];
+    int n = snprintf(b, sizeof b, "hpv1-x86: timed out (signal %d); threads:\n", sig);
+    write(2, b, (size_t)n);
+    for (struct tstate *t = all_threads; t; t = t->next) {
+        n = snprintf(b, sizeof b, "  thread %#x%s%s: %s %s %ld (%#llx, %#llx) from %#llx\n", t->port,
+                     t->worker ? " pool" : "", t->bridged ? " kernel-pool" : "",
+                     t->in_host ? "in" : "last", t->last_sc == 0 && t->in_host ? "waiting for work" :
+                     t->last_sc < 0 ? "mach trap" : "system call", t->last_sc < 0 ? -t->last_sc : t->last_sc,
+                     (unsigned long long)t->last_a0, (unsigned long long)t->last_a1, (unsigned long long)t->last_rip);
+        write(2, b, (size_t)n);
+    }
+    n = snprintf(b, sizeof b, "  lock holder %p, waiting %d\n", (void *)gil_holder, (int)gil_waiting);
+    write(2, b, (size_t)n);
+    _exit(142);
+}
+
 int main(int argc, char **argv)
 {
     int argi = 1;
@@ -1569,6 +1594,8 @@ int main(int argc, char **argv)
 
     ts = calloc(1, sizeof *ts);
     ts->port = mach_thread_self();
+    signal(SIGALRM, on_alarm);
+    signal(SIGTERM, on_alarm);
     bridge_init();
     gil_lock();
     register_thread();
