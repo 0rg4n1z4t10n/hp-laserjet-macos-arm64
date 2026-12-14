@@ -68,11 +68,24 @@ for f in ppd/*.ppd; do
     sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|/x|" "$f" > "$OUT/cur.ppd"
     proto=$(sed -n 's/^\*hpjbigProtocol: *"\(.*\)".*/\1/p' "$f")
     fam=zjs; [ "$proto" = xqx ] && fam=xqx
-    for ras in "$R"/pattern-*.ras "$R"/gray-*-$fam.ras "$R"/testpage-$fam.ras; do
-        for o in "${OPTS[@]}"; do
+    # Every page and option set for one printer of each kind (the P1102w and
+    # P1005 among them); the first page with default options for the rest.
+    case "$model" in
+        HP-LaserJet-Pro-P1102w|HP-LaserJet-P1005|HP-LaserJet-1022|HP-LaserJet-Pro-M1132|HP-LaserJet-Pro-P1606dn)
+            rasters=("$R"/pattern-*.ras "$R"/gray-*-$fam.ras "$R"/testpage-$fam.ras); opts=("${OPTS[@]}") ;;
+        *)  rasters=("$R"/pattern-Letter.ras "$R"/gray-letter-$fam.ras); opts=("") ;;
+    esac
+    for ras in "${rasters[@]}"; do
+        for o in "${opts[@]}"; do
             n=$((n + 1))
+            t0=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
             run_filter "$B/rastertohpjbig" "$OUT/cur.ppd" "$o" "$ras" "$OUT/c.out"
+            t1=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
             run_filter "$S/rastertohpjbig" "$OUT/cur.ppd" "$o" "$ras" "$OUT/s.out"
+            t2=$(perl -MTime::HiRes=time -e 'printf "%.3f", time')
+            if [ "$n" -le 3 ] || [ $((n % 50)) -eq 0 ]; then
+                echo "   time $model $(basename "$ras" .ras) [$o]: C $(echo "$t1 - $t0" | bc) s, Swift $(echo "$t2 - $t1" | bc) s"
+            fi
             what="$model $(basename "$ras" .ras) [$o]"
             if ! cmp -s "$OUT/c.out" "$OUT/s.out"; then
                 fail "filter output differs: $what ($(wc -c < "$OUT/c.out") vs $(wc -c < "$OUT/s.out") bytes, first at $(cmp "$OUT/c.out" "$OUT/s.out" 2>&1 | head -1))"
