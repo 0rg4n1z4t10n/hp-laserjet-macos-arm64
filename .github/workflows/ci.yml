@@ -147,10 +147,22 @@ jobs:
   hp-oracle:
     # Conformance against HP's original Intel drivers, run natively on an
     # Intel Mac.  HP's package is downloaded from Apple during the run and
-    # is never uploaded; only the text reports are kept.
+    # is never uploaded; only the text reports are kept.  The P1102w and
+    # P1005 run as their own job so their results come first.
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15-intel
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - set: p1102w-p1005
+            models: HP-LaserJet-Pro-P1102w HP-LaserJet-P1005
+            jobs: 2
+          - set: every-model
+            models: ""
+            jobs: 4
+    name: hp-oracle (${{ matrix.set }})
     steps:
       - uses: actions/checkout@v4
       - name: System
@@ -168,25 +180,23 @@ jobs:
           curl -fL --retry 3 -sS -o "$RUNNER_TEMP/hp.dmg" "$url"
           echo "HP_DMG=$RUNNER_TEMP/hp.dmg" >> "$GITHUB_ENV"
           echo "HP_EXPANDED=$RUNNER_TEMP/hp-expanded" >> "$GITHUB_ENV"
-      - name: Compare with HP's drivers (P1102w and P1005 first)
-        timeout-minutes: 40
-        run: ORACLE_JOBS=2 OUT=build/oracle-first ./tests/hp-oracle.sh HP-LaserJet-Pro-P1102w HP-LaserJet-P1005
-      - name: Compare with HP's drivers (every model)
-        timeout-minutes: 150
+      - name: Compare with HP's drivers
+        timeout-minutes: 200
+        env:
+          MODELS: ${{ matrix.models }}
+          ORACLE_JOBS: ${{ matrix.jobs }}
         run: |
-          ORACLE_JOBS=4 ./tests/hp-oracle.sh
+          ./tests/hp-oracle.sh $MODELS
           { echo '### Comparison with the HP drivers'; echo '```'; cat build/oracle/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hp-oracle-reports
+          name: hp-oracle-reports-${{ matrix.set }}
           path: |
             build/oracle/**/*.txt
             build/oracle/**/*.log
             build/oracle/**/*.size
-            build/oracle-first/**/*.txt
-            build/oracle-first/**/*.log
 
   hp-package-inventory:
     # What Apple's last HP driver package contains for these printers, and
