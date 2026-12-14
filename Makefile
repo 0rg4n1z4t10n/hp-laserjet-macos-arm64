@@ -55,10 +55,23 @@ test: all decoders
 	./tests/run-tests.sh
 	./tests/wifi-test.sh
 
-pkg: all
+# The programs the installer ships are the Swift ones (memory-safe); the C
+# build above stays as the reference the tests compare them with.
+SWIFT_OUT = $(BUILD)/swift
+SWIFT_ARCHS ?= --arch arm64 --arch x86_64
+SWIFT_TOOLS = rastertohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared
+swift: | $(BUILD)
+	@grep -q '"$(VERSION)"' Sources/HPJBIGCore/Version.swift || \
+	  printf '// Set by the Makefile from VERSION.\npublic let hpjbigVersion = "%s"\n' '$(VERSION)' > Sources/HPJBIGCore/Version.swift
+	swift build -c release $(SWIFT_ARCHS)
+	mkdir -p $(SWIFT_OUT)
+	bin=$$(swift build -c release $(SWIFT_ARCHS) --show-bin-path); \
+	for t in $(SWIFT_TOOLS); do cp "$$bin/$$t" $(SWIFT_OUT)/; done
+
+pkg: swift
 	./packaging/build-pkg.sh $(VERSION)
 
 clean:
 	rm -rf $(BUILD) dist
 
-.PHONY: all decoders test pkg clean
+.PHONY: all decoders swift test pkg clean

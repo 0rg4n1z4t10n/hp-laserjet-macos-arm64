@@ -1,2 +1,2 @@
-/// Set by `make swift` (scripts/set-swift-version) from the Makefile's VERSION.
-public let hpjbigVersion = "dev"
+// Set by the Makefile from VERSION.
+public let hpjbigVersion = "0.1.0"

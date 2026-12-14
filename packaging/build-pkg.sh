@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the unsigned installer: dist/hpjbig-VERSION.pkg
-# Run on macOS after `make all`.
+# Run on macOS after `make swift` (the installer ships the Swift programs).
 set -euo pipefail
 VERSION=${1:-0.1.0}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -13,9 +13,13 @@ mkdir -p "$P/filter" "$P/bin" "$P/libexec" "$P/firmware" \
     "$STAGE/Library/Printers/PPDs/Contents/Resources" "$STAGE/Library/LaunchDaemons" \
     "$B/pkg" dist
 
-install -m 0755 $B/rastertohpjbig "$P/filter/"
-install -m 0755 $B/hpjbig-firmwared $B/arm2hpdl "$P/libexec/"
-install -m 0755 scripts/hpjbig-get-firmware packaging/hpjbig-uninstall $B/hpjbig-wifi "$P/bin/"
+S=$B/swift
+for t in rastertohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared; do
+    [ -x "$S/$t" ] || { echo "missing $S/$t: run make swift"; exit 1; }
+done
+install -m 0755 $S/rastertohpjbig "$P/filter/"
+install -m 0755 $S/hpjbig-firmwared $S/arm2hpdl "$P/libexec/"
+install -m 0755 scripts/hpjbig-get-firmware packaging/hpjbig-uninstall $S/hpjbig-wifi "$P/bin/"
 install -m 0644 LICENSE "$P/LICENSE.txt"
 install -m 0644 README.md "$P/README.md"
 touch "$P/firmware/.keep"

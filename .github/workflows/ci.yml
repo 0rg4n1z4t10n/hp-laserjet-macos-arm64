@@ -60,6 +60,12 @@ jobs:
         run: |
           sudo installer -pkg dist/*.pkg -target /
           ls -lR /Library/Printers/hpjbig /Library/Printers/PPDs/Contents/Resources/hpjbig-*
+          # The installed programs are the Swift ones, for both kinds of Mac.
+          for f in filter/rastertohpjbig libexec/hpjbig-firmwared libexec/arm2hpdl bin/hpjbig-wifi; do
+            p=/Library/Printers/hpjbig/$f
+            echo "$f: $(lipo -archs "$p")"
+            otool -L "$p" | grep -q libswiftCore || { echo "$f is not the Swift build"; exit 1; }
+          done
           sudo launchctl print system/hpjbig.firmwared | head -25
           sleep 6
           cat /Library/Logs/hpjbig-firmwared.log || true
