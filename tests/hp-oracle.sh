@@ -23,6 +23,7 @@ cd "$ROOT"
 B=$ROOT/build
 OUT=${OUT:-$B/oracle}
 rm -rf "$OUT"; mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
 WORK=$(mktemp -d /tmp/hp-oracle.XXXXXX)
 MNT=$WORK/mnt
 trap 'hdiutil detach -quiet "$MNT" 2>/dev/null || true; rm -rf "$WORK"' EXIT
@@ -129,26 +130,27 @@ run_model() {
         echo "$model: HP filter $hp_flt is missing"; return
     fi
     sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" "$ours" > "$W/ours.ppd"
-    local case pdf media pages p name d t0 who magic wd
+    local case pdf media pages p name d t0 who magic wd range
     while read -r case pdf media; do
-        # HP's rasterToHPZJS (P1005, 1022 and the like) waits about a minute
-        # for the printer after the first page and then ends the job, so it
-        # gets one page per job.  The other filter prints whole documents.
+        # HP's rasterToHPZJS (P1005, 1022 and the like) is slow (about a
+        # minute a page) and ends the job early if it gets a signal, so it
+        # gets one page per job and plenty of time.  The other filter prints
+        # whole documents.
         pages=all
         case "$hp_flt" in *rasterToHPZJS*) pages=$(seq 1 "$(pdf_pages "$pdf")") ;; esac
         for p in $pages; do
             name=$case; [ "$p" = all ] || name=$case-p$p
             d=$OUT/$model/$name; mkdir -p "$d"
             echo "HP printer file: $(basename "$hp_ppd"), filter $hp_flt" > "$d/info.txt"
-            local range=(); [ "$p" = all ] || range=(-o "page-ranges=$p")
-            if ! cupsfilter -p "$hp_ppd" -m application/vnd.cups-raster -o "media=$media" "${range[@]}" "$pdf" \
+            range=page-ranges=1-9999; [ "$p" = all ] || range=page-ranges=$p
+            if ! cupsfilter -p "$hp_ppd" -m application/vnd.cups-raster -o "media=$media" -o "$range" "$pdf" \
                     < /dev/null > "$W/in.ras" 2> "$d/raster.log"; then
                 echo "$model $name: could not make a raster with HP's printer file"; continue
             fi
             # HP's filter.  No printer is attached: give it no back channel,
             # and a file device so it does not send firmware or ask for status.
             t0=$(date +%s)
-            perl -e 'alarm shift; exec @ARGV' ${HP_TIMEOUT:-90} \
+            perl -e 'alarm shift; exec @ARGV' ${HP_TIMEOUT:-900} \
             env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin PPD="$hp_ppd" DEVICE_URI=file:///dev/null \
                 CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
                 PRINTER=oracle TMPDIR="$W" LANG=en_US.UTF-8 \
@@ -180,6 +182,7 @@ run_model() {
             done
             $PY tests/oracle-compare.py "$d" "$W/dec" > "$d/compare.txt" 2>&1
             echo "$model $name: $(head -1 "$d/compare.txt")"
+            echo "    HP filter: $(tail -1 "$d/hp-filter.log"); HP stream $(cat "$d/hp.size"), ours $(cat "$d/ours.size")"
             sed 1d "$d/compare.txt" | sed 's/^/    /'
         done
     done < "$WORK/cases.txt"

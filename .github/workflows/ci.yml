@@ -150,7 +150,7 @@ jobs:
     # is never uploaded; only the text reports are kept.
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - name: System
@@ -169,12 +169,12 @@ jobs:
           echo "HP_DMG=$RUNNER_TEMP/hp.dmg" >> "$GITHUB_ENV"
           echo "HP_EXPANDED=$RUNNER_TEMP/hp-expanded" >> "$GITHUB_ENV"
       - name: Compare with HP's drivers (P1102w and P1005 first)
-        timeout-minutes: 20
+        timeout-minutes: 40
         run: ORACLE_JOBS=2 OUT=build/oracle-first ./tests/hp-oracle.sh HP-LaserJet-Pro-P1102w HP-LaserJet-P1005
       - name: Compare with HP's drivers (every model)
-        timeout-minutes: 60
+        timeout-minutes: 150
         run: |
-          ORACLE_JOBS=8 ./tests/hp-oracle.sh
+          ORACLE_JOBS=4 ./tests/hp-oracle.sh
           { echo '### Comparison with the HP drivers'; echo '```'; cat build/oracle/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload reports
         if: always()
