@@ -47,6 +47,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <time.h>
@@ -1704,6 +1705,18 @@ static void run_guest(uint64_t pc)
     snprintf(why, sizeof why, "the Intel code stopped: %s", uc_strerror(err));
     dump_state(why);
     fflush(stderr);
+    /* end the way the program would have on a Mac: killed by the signal (CUPS reports it as a crash) */
+    int sig = 0;
+    if (err == UC_ERR_READ_UNMAPPED || err == UC_ERR_WRITE_UNMAPPED || err == UC_ERR_FETCH_UNMAPPED ||
+        err == UC_ERR_READ_PROT || err == UC_ERR_WRITE_PROT || err == UC_ERR_FETCH_PROT) sig = SIGSEGV;
+    else if (err == UC_ERR_INSN_INVALID) sig = SIGILL;
+    else if (err == UC_ERR_READ_UNALIGNED || err == UC_ERR_WRITE_UNALIGNED || err == UC_ERR_FETCH_UNALIGNED) sig = SIGBUS;
+    if (sig && !getenv("HPV1_X86_NO_SIGNAL")) {
+        signal(sig, SIG_DFL);
+        struct rlimit rl = { 0, 0 };
+        setrlimit(RLIMIT_CORE, &rl);            /* no core file of the emulator */
+        raise(sig);
+    }
     _exit(126);
 }
 

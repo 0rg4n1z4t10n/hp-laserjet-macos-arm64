@@ -117,15 +117,33 @@ macOS program:
 - **Licences:** HP's programs run inside our GPL emulator process, the way
   QEMU or Wine run other people's programs: the emulator is GPL, the
   programs keep their own licence, and neither is linked into the other.
-- **Not yet:** threads (libdispatch thread pools), starting other programs,
-  and delivering signals.  These come as HP's programs need them.
+- **Threads:** each Intel thread has its own Unicorn engine, and one lock
+  lets one of them run at a time (switched every 10 ms).  libdispatch's
+  plain pool threads are ours.  Its kevent and workloop threads come from
+  the kernel itself: the kernel calls `hpv1-x86`'s own pool callbacks, and
+  each such thread runs the Intel libpthread's pool entry with the events,
+  handing the changes back to the kernel.  So the kernel keeps doing all
+  of the workloop bookkeeping, as it does for Rosetta.
+- **Crashes:** when the Intel code crashes, `hpv1-x86` ends with the same
+  signal, so CUPS sees a crashed filter as it would on an Intel Mac.
+- **Not yet:** starting other programs and delivering signals to the Intel
+  code.  These come as HP's programs need them.
 - **After macOS 27:** if Apple stops shipping the Intel library cache, the
   next step is thunks (Intel calls into native arm64 libraries, as box64 and
   FEX do), starting with the few libraries HP's filters use.
 
 Progress is checked on CI (`.github/workflows/v1-emu.yml`) with small Intel
 test programs and HP's own filters from Apple's package, compared byte for
-byte with Rosetta.
+byte with Rosetta.  As of 2026-12-14, on macOS 15 and 26:
+
+- an Intel C test and a Foundation (Objective-C) test pass;
+- the P1102w's `rastertozjs`, run on a CUPS raster page, gives the same
+  bytes as under Rosetta (about 20 s against Rosetta's 1 s);
+- the P1005's `rasterToHPZJS`, run by `cupsfilter` from HP's printer file,
+  gives the same bytes as under Rosetta (about 30 s against 1 s).
+
+Speed is the next thing to work on; Unicorn translates code one small block
+at a time and our lock switches threads often.
 
 ## Testing
 

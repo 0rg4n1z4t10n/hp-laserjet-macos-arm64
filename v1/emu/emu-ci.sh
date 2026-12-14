@@ -157,7 +157,8 @@ if [ -n "${HP_DMG:-}" ]; then
         else echo "FAIL: $n page through CUPS"; FAILS=$((FAILS+1)); cmp "$B/$n-cups-rosetta.prn" "$B/$n-cups-emu.prn" | head -3; fi
     }
     cups_test p1005 "$ZJS"
-    cups_test p1102w "$P1100"
+    # (not the P1102w: cupsfilter gives no DEVICE_URI, and HP's filter crashes without one, under
+    # Rosetta as in hpv1-x86; the page above, with DEVICE_URI set, covers it)
 fi
 echo "failures: $FAILS"
 exit $FAILS
