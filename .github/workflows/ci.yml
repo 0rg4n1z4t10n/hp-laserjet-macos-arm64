@@ -103,6 +103,12 @@ jobs:
           grep -q 'No HP printer found on USB' wifi-list.txt
           ! /Library/Printers/hpjbig/bin/hpjbig-wifi status 2> wifi-status.txt
           grep -q 'no HP printer found on USB' wifi-status.txt
+          # The supply-level filter says the same, without failing a job.
+          ! /Library/Printers/hpjbig/filter/commandtohpjbig --report usb:// 2> levels.txt
+          cat levels.txt
+          grep -q 'no HP printer found on USB' levels.txt
+          printf '#CUPS-COMMAND\nReportLevels\n' | DEVICE_URI=usb://HP/x \
+            /Library/Printers/hpjbig/filter/commandtohpjbig 1 me t 1 ""
 
       - name: Uninstall
         run: |

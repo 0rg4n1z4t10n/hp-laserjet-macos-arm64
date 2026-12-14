@@ -15,11 +15,11 @@ PPDDIR=/Library/Printers/PPDs/Contents/Resources
 FAILS=0
 sudo cupsctl --debug-logging || true
 
-while read -r model proto ulx uly; do
+while read -r model proto ulx uly printer; do
     q=hpjbig_${model//-/_}
     cap=$OUT/$model.cap
     : > "$cap"
-    python3 -I tests/listen.py 9100 "$cap" 240 &
+    python3 -I tests/listen.py 9100 "$cap" 240 $printer &
     lpid=$!
     sleep 1
     gzip -dc "$PPDDIR/hpjbig-$model.ppd.gz" > "$OUT/$model.ppd"
@@ -49,6 +49,17 @@ while read -r model proto ulx uly; do
             python3 -I tests/check-page.py "${pages[$((i-1))]}" "$i" "$ulx" "$uly" || ok=0
         done
     fi
+    if [ "$printer" = paperout ]; then
+        # The fake printer said "load paper" until the job ended: the filter
+        # must have reported it to CUPS, then cleared it.
+        log=$(sudo grep -E "STATE: [+-]media-empty-error" /var/log/cups/error_log | tail -4 || true)
+        echo "$log"
+        if grep -q "STATE: +media-empty-error" <<<"$log" && grep -q "STATE: -media-empty-error" <<<"$log"; then
+            echo "PASS: $model reported out of paper while the printer had none"
+        else
+            echo "FAIL: $model did not report out of paper"; ok=0
+        fi
+    fi
     if [ $ok = 1 ]; then
         echo "PASS: $model printed through cupsd"
     else
@@ -57,7 +68,7 @@ while read -r model proto ulx uly; do
     fi
     sudo lpadmin -x "$q"
 done <<'LIST'
-HP-LaserJet-Pro-P1102w zjs 192 96
+HP-LaserJet-Pro-P1102w zjs 192 96 paperout
 HP-LaserJet-P2035 zjs1 192 96
 HP-LaserJet-P1005 xqx 176 84
 LIST

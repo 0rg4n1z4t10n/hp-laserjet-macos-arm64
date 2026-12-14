@@ -97,7 +97,7 @@ if args.count == 7 {
     input = FileHandle.standardInput.readDataToEndOfFile()
 }
 let commands = String(decoding: input, as: UTF8.self)
-    .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+    .split(whereSeparator: { $0.isNewline })   // "\r\n" is one Character
     .map { $0.trimmingCharacters(in: .whitespaces) }
     .filter { !$0.isEmpty && !$0.hasPrefix("#") }
 

@@ -59,7 +59,7 @@ public struct PJLReplySplitter {
         let text = String(decoding: chunk, as: UTF8.self)
         guard let at = text.range(of: "@PJL") else { return nil }
         let lines = text[at.lowerBound...]
-            .split(whereSeparator: { $0 == "\r" || $0 == "\n" })
+            .split(whereSeparator: { $0.isNewline })   // "\r\n" is one Character
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         guard let header = lines.first else { return nil }
