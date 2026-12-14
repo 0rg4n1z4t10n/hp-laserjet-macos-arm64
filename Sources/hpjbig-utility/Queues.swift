@@ -96,10 +96,14 @@ final class LaunchInfo: ObservableObject {
 final class LaunchEvents: NSObject {
     func install() {
         let m = NSAppleEventManager.shared()
-        for (cls, id) in [(kCoreEventClass, kAEOpenDocuments), (kCoreEventClass, kAEPrintDocuments),
-                          (kInternetEventClass, kAEGetURL)] {
+        let events: [(AEEventClass, AEEventID)] = [
+            (AEEventClass(kCoreEventClass), AEEventID(kAEOpenDocuments)),
+            (AEEventClass(kCoreEventClass), AEEventID(kAEPrintDocuments)),
+            (AEEventClass(kInternetEventClass), AEEventID(kAEGetURL)),
+        ]
+        for (cls, id) in events {
             m.setEventHandler(self, andSelector: #selector(handle(_:withReply:)),
-                              forEventClass: AEEventClass(cls), andEventID: AEEventID(id))
+                              forEventClass: cls, andEventID: id)
         }
     }
 
