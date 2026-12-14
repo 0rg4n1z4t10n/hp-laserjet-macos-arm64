@@ -1,0 +1,14 @@
+#!/bin/sh
+# Remove the hpjbig HP LaserJet driver.  Printer queues you added with it
+# stay in System Settings; delete them there.
+if [ "$(id -u)" != 0 ]; then
+    echo "run me with sudo: sudo $0" >&2
+    exit 1
+fi
+launchctl bootout system/hpjbig.firmwared 2>/dev/null || true
+rm -f /Library/LaunchDaemons/hpjbig.firmwared.plist
+rm -f /Library/Printers/PPDs/Contents/Resources/hpjbig-*.ppd.gz
+rm -rf /Library/Printers/hpjbig
+rm -f /Library/Logs/hpjbig-firmwared.log
+pkgutil --forget hpjbig.driver >/dev/null 2>&1 || true
+echo "hpjbig driver removed."

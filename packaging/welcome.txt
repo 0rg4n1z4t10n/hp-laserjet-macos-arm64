@@ -1,0 +1,20 @@
+This installs a native Apple Silicon (and Intel) driver for these HP printers:
+
+  - HP LaserJet Pro P1102w and P1102 (ZjStream)
+  - HP LaserJet P1005 and P1006 (XQX)
+
+It adds a CUPS filter and printer descriptions under /Library/Printers, and a
+small helper that sends the P1005/P1006 their firmware each time they are
+switched on. That firmware belongs to HP and is not included: the helper
+downloads Apple's own HP printer driver package from Apple's servers the
+first time it is needed and copies the firmware out of it. To do that now,
+run in Terminal:
+
+  sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware
+
+To remove the driver later:
+
+  sudo /Library/Printers/hpjbig/bin/hpjbig-uninstall
+
+This driver is free software under the GNU GPL, version 2 or later. It is
+not made or supported by HP or Apple.

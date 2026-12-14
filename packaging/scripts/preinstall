@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stop an older copy of the firmware helper before files are replaced.
+launchctl bootout system/hpjbig.firmwared 2>/dev/null || true
+exit 0

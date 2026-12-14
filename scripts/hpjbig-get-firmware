@@ -1,0 +1,168 @@
+#!/bin/bash
+# hpjbig-get-firmware - install the firmware that the HP LaserJet P1005,
+# P1006, P1007 and P1008 need every time they are switched on.
+#
+# The firmware belongs to HP and is not part of this driver.  By default
+# this script downloads Apple's last "HP Printer Drivers" package from
+# Apple's servers (about 600 MB), checks that Apple signed it, and copies
+# the P1005/P1006 firmware out of it.  Nothing else from the package is
+# installed.
+#
+# Usage: sudo hpjbig-get-firmware [--from FILE] [--dest DIR] [--force] [--list]
+#   --from FILE  use a file you already have: Apple's HewlettPackardPrinterDrivers
+#                .dmg or .pkg, an expanded package folder, or a firmware file
+#                (.dl, .img, .fw, .fw.gz)
+#   --dest DIR   install somewhere else (for testing)
+#   --force      replace firmware that is already installed
+#   --list       only list the firmware candidates found in the source
+set -euo pipefail
+
+DMG_URL="https://updates.cdn-apple.com/2021/macos/071-46903-20211101-0BD2764A-901C-41BA-9573-C17B8FDC4D90/HewlettPackardPrinterDrivers.dmg"
+PREFIX=/Library/Printers/hpjbig
+DEST=$PREFIX/firmware
+ARM2HPDL=$PREFIX/libexec/arm2hpdl
+WANT="P1005 P1006"
+FROM=""
+FORCE=0
+LIST=0
+
+log() { echo "hpjbig-get-firmware: $*" >&2; }
+die() { log "$*"; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --from) FROM=$2; shift 2 ;;
+        --dest) DEST=$2; shift 2 ;;
+        --force) FORCE=1; shift ;;
+        --list) LIST=1; shift ;;
+        --arm2hpdl) ARM2HPDL=$2; shift 2 ;;
+        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) die "unknown option $1" ;;
+    esac
+done
+
+if [ "$LIST" = 0 ] && [ "$DEST" = "$PREFIX/firmware" ] && [ "$(id -u)" != 0 ]; then
+    die "run me with sudo"
+fi
+[ -x "$ARM2HPDL" ] || ARM2HPDL=$(dirname "$0")/arm2hpdl
+[ -x "$ARM2HPDL" ] || die "arm2hpdl not found"
+
+if [ "$LIST" = 0 ] && [ "$FORCE" = 0 ]; then
+    missing=0
+    for m in $WANT; do [ -s "$DEST/sihp$m.dl" ] || missing=1; done
+    if [ $missing = 0 ]; then
+        log "firmware already installed in $DEST (use --force to replace it)"
+        exit 0
+    fi
+fi
+
+WORK=$(mktemp -d /tmp/hpjbig-fw.XXXXXX)
+MNT=""
+cleanup() {
+    if [ -n "$MNT" ]; then hdiutil detach -quiet "$MNT" 2>/dev/null || true; fi
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+expand_pkg() { # expand_pkg PKG: check Apple's signature, expand into $WORK/x
+    local pkg=$1 sig
+    sig=$(pkgutil --check-signature "$pkg" 2>&1 || true)
+    if ! grep -q "Status: signed Apple Software" <<<"$sig"; then
+        echo "$sig" | head -5 >&2
+        die "$(basename "$pkg") is not signed by Apple; refusing to use it"
+    fi
+    log "$(basename "$pkg") is signed by Apple; expanding it"
+    pkgutil --expand-full "$pkg" "$WORK/x" >/dev/null
+}
+
+open_dmg() { # open_dmg DMG
+    MNT=$WORK/mnt
+    mkdir -p "$MNT"
+    hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$1" \
+        || die "cannot open $1"
+    local pkg
+    pkg=$(find "$MNT" -maxdepth 2 -name '*.pkg' | head -1)
+    [ -n "$pkg" ] || die "no installer package inside $1"
+    expand_pkg "$pkg"
+    hdiutil detach -quiet "$MNT" || true
+    MNT=""
+}
+
+SRC_DIR=""
+if [ -z "$FROM" ]; then
+    log "downloading Apple's HP Printer Drivers package (about 600 MB)"
+    curl -fL --retry 3 --progress-bar -o "$WORK/hp.dmg" "$DMG_URL" \
+        || die "download failed"
+    open_dmg "$WORK/hp.dmg"
+    rm -f "$WORK/hp.dmg"
+    SRC_DIR=$WORK/x
+elif [ -d "$FROM" ]; then
+    SRC_DIR=$FROM
+else
+    case "$FROM" in
+        *.dmg) open_dmg "$FROM"; SRC_DIR=$WORK/x ;;
+        *.pkg) expand_pkg "$FROM"; SRC_DIR=$WORK/x ;;
+        *) mkdir -p "$WORK/x"; cp "$FROM" "$WORK/x/"; SRC_DIR=$WORK/x ;;
+    esac
+fi
+
+# Candidate files: anything named after the models, or HP "sihp" firmware.
+CANDS=$WORK/candidates.txt
+find "$SRC_DIR" -type f \( -iname '*p1005*' -o -iname '*p1006*' -o -iname '*p1007*' \
+    -o -iname '*p1008*' -o -iname 'sihp*' -o -iname '*.dl' -o -iname '*.fw' \
+    -o -iname '*.fw.gz' \) 2>/dev/null | sort > "$CANDS" || true
+
+if [ "$LIST" = 1 ]; then
+    log "firmware candidates in $SRC_DIR:"
+    while read -r f; do
+        printf '  %9s  %s\n' "$(wc -c < "$f" | tr -d ' ')" "${f#"$SRC_DIR"/}"
+    done < "$CANDS"
+    exit 0
+fi
+
+# to_dl IN OUT: turn a candidate into a ready-to-send .dl file; 0 if valid.
+to_dl() {
+    local in=$1 out=$2 raw=$WORK/raw
+    case "$in" in
+        *.gz) gzip -dc "$in" > "$raw" 2>/dev/null || return 1 ;;
+        *) cp "$in" "$raw" ;;
+    esac
+    "$ARM2HPDL" "$raw" > "$out" 2>/dev/null || return 1
+    local size magic
+    size=$(wc -c < "$out" | tr -d ' ')
+    magic=$(head -c 2 "$out" | od -An -tx1 | tr -d ' \n')
+    [ "$magic" = "beef" ] && [ "$size" -gt 50000 ] && [ "$size" -lt 4000000 ]
+}
+
+mkdir -p "$DEST"
+status=0
+for m in $WANT; do
+    got=""
+    # Prefer files whose name says .dl, then .img/.fw/anything else.
+    for pass in dl other; do
+        while read -r f; do
+            name=$(basename "$f" | tr '[:upper:]' '[:lower:]')
+            m_lc=$(tr '[:upper:]' '[:lower:]' <<<"$m")
+            case "$name" in *"$m_lc"*) ;; *) continue ;; esac
+            case "$pass:$name" in dl:*.dl) ;; dl:*) continue ;; other:*.dl) continue ;; esac
+            if to_dl "$f" "$WORK/sihp$m.dl"; then got=$f; break; fi
+        done < "$CANDS"
+        [ -n "$got" ] && break
+    done
+    if [ -z "$got" ]; then
+        log "no usable $m firmware found"
+        status=1
+        continue
+    fi
+    install -m 0644 "$WORK/sihp$m.dl" "$DEST/sihp$m.dl"
+    log "installed $DEST/sihp$m.dl ($(wc -c < "$DEST/sihp$m.dl" | tr -d ' ') bytes, from ${got#"$SRC_DIR"/})"
+    if command -v shasum >/dev/null; then
+        log "  sha256 $(shasum -a 256 "$DEST/sihp$m.dl" | cut -d' ' -f1)"
+    fi
+done
+
+if [ $status != 0 ]; then
+    log "candidates that were looked at:"
+    sed "s|^$SRC_DIR/|  |" "$CANDS" | head -40 >&2
+fi
+exit $status

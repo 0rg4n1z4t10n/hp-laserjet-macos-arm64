@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>hpjbig.firmwared</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Library/Printers/hpjbig/libexec/hpjbig-firmwared</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/Library/Logs/hpjbig-firmwared.log</string>
+	<key>LaunchEvents</key>
+	<dict>
+		<key>com.apple.iokit.matching</key>
+		<dict>
+			<key>hpjbig.P1005</key>
+			<dict>
+				<key>IOProviderClass</key>
+				<string>IOUSBHostDevice</string>
+				<key>idVendor</key>
+				<integer>1008</integer>
+				<key>idProduct</key>
+				<integer>15639</integer>
+				<key>IOMatchLaunchStream</key>
+				<true/>
+			</dict>
+			<key>hpjbig.P1006</key>
+			<dict>
+				<key>IOProviderClass</key>
+				<string>IOUSBHostDevice</string>
+				<key>idVendor</key>
+				<integer>1008</integer>
+				<key>idProduct</key>
+				<integer>15895</integer>
+				<key>IOMatchLaunchStream</key>
+				<true/>
+			</dict>
+			<key>hpjbig.P1007</key>
+			<dict>
+				<key>IOProviderClass</key>
+				<string>IOUSBHostDevice</string>
+				<key>idVendor</key>
+				<integer>1008</integer>
+				<key>idProduct</key>
+				<integer>18455</integer>
+				<key>IOMatchLaunchStream</key>
+				<true/>
+			</dict>
+			<key>hpjbig.P1008</key>
+			<dict>
+				<key>IOProviderClass</key>
+				<string>IOUSBHostDevice</string>
+				<key>idVendor</key>
+				<integer>1008</integer>
+				<key>idProduct</key>
+				<integer>18711</integer>
+				<key>IOMatchLaunchStream</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

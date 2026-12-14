@@ -1,0 +1,63 @@
+%!PS-Adobe-3.0
+%%Title: hpjbig test page
+%%Pages: 2
+%%BoundingBox: 0 0 612 792
+%%EndComments
+%%BeginSetup
+<< /PageSize [612 792] >> setpagedevice
+%%EndSetup
+% Test page for the hpjbig driver. Public domain.
+/inch { 72 mul } def
+/box { % x y w h
+  4 dict begin /h exch def /w exch def /y exch def /x exch def
+  newpath x y moveto w 0 rlineto 0 h rlineto w neg 0 rlineto closepath
+  end } def
+
+%%Page: 1 1
+% Registration frame 1/4 inch inside the page edge
+0.5 setlinewidth
+18 18 576 756 box stroke
+% Title
+/Helvetica-Bold findfont 28 scalefont setfont
+72 700 moveto (hpjbig driver test page) show
+/Helvetica findfont 12 scalefont setfont
+72 680 moveto (HP LaserJet Pro P1102w / P1005, native Apple Silicon filter) show
+% Text at several sizes
+/Times-Roman findfont 6 scalefont setfont
+72 650 moveto (6 pt: The quick brown fox jumps over the lazy dog 0123456789) show
+/Times-Roman findfont 9 scalefont setfont
+72 636 moveto (9 pt: The quick brown fox jumps over the lazy dog 0123456789) show
+/Times-Roman findfont 14 scalefont setfont
+72 618 moveto (14 pt: The quick brown fox jumps over the lazy dog) show
+% Gray ramp: 11 steps 0% .. 100%
+0 1 10 {
+  /i exch def
+  1 i 10 div sub setgray
+  72 i 40 mul add 520 36 72 box fill
+} for
+0 setgray
+% Fine lines
+0 1 20 {
+  /i exch def
+  i 0.1 mul setlinewidth
+  72 i 22 mul add 300 moveto 0 180 rlineto stroke
+} for
+% Solid black block and checkerboard
+72 120 144 144 box fill
+0 1 15 { /i exch def 0 1 15 { /j exch def
+  i j add 2 mod 0 eq { 300 i 9 mul add 120 j 9 mul add 9 9 box fill } if
+} for } for
+% Circles
+0.8 setlinewidth
+480 192 moveto
+10 10 70 { /r exch def newpath 480 192 r 0 360 arc stroke } for
+showpage
+
+%%Page: 2 2
+/Helvetica-Bold findfont 48 scalefont setfont
+72 600 moveto (Page 2) show
+/Helvetica findfont 14 scalefont setfont
+72 560 moveto (If you can read this, multi-page jobs work.) show
+0.5 setgray 72 300 468 200 box fill 0 setgray
+showpage
+%%EOF

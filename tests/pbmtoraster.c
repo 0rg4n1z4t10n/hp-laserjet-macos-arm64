@@ -1,0 +1,89 @@
+/*
+ * pbmtoraster - test helper: wrap raw PBM (P4) pages into a CUPS raster
+ * stream, 1 bit per pixel, black = 1 (CUPS_CSPACE_K).
+ *
+ *   pbmtoraster XRES YRES PAGEWIDTH_PT PAGEHEIGHT_PT PAGESIZENAME < in.pbm > out.ras
+ *
+ * GPL-2.0-or-later.
+ */
+#include <cups/raster.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int
+getnum(FILE *fp)
+{
+    int c, v = 0;
+    do {
+        c = getc(fp);
+        if (c == '#')
+            while ((c = getc(fp)) != EOF && c != '\n')
+                ;
+    } while (c != EOF && !isdigit(c));
+    if (c == EOF)
+        return -1;
+    while (c != EOF && isdigit(c)) {
+        v = v * 10 + (c - '0');
+        c = getc(fp);
+    }
+    return v;
+}
+
+int
+main(int argc, char **argv)
+{
+    if (argc != 6) {
+        fprintf(stderr, "usage: %s xres yres wpt hpt name < pbm > ras\n", argv[0]);
+        return 1;
+    }
+    unsigned xres = atoi(argv[1]), yres = atoi(argv[2]);
+    cups_raster_t *r = cupsRasterOpen(1, CUPS_RASTER_WRITE);
+    int pages = 0;
+
+    for (;;) {
+        int c1 = getc(stdin), c2;
+        while (c1 != EOF && isspace(c1))
+            c1 = getc(stdin);
+        if (c1 == EOF)
+            break;
+        c2 = getc(stdin);
+        if (c1 != 'P' || c2 != '4') {
+            fprintf(stderr, "not a P4 pbm\n");
+            return 1;
+        }
+        int w = getnum(stdin), h = getnum(stdin);
+        /* single whitespace already consumed by getnum */
+        cups_page_header2_t hd;
+        memset(&hd, 0, sizeof(hd));
+        hd.HWResolution[0] = xres;
+        hd.HWResolution[1] = yres;
+        hd.PageSize[0] = atoi(argv[3]);
+        hd.PageSize[1] = atoi(argv[4]);
+        hd.cupsWidth = w;
+        hd.cupsHeight = h;
+        hd.cupsBitsPerColor = 1;
+        hd.cupsBitsPerPixel = 1;
+        hd.cupsBytesPerLine = (w + 7) / 8;
+        hd.cupsColorOrder = CUPS_ORDER_CHUNKED;
+        hd.cupsColorSpace = CUPS_CSPACE_K;
+        hd.cupsNumColors = 1;
+        hd.NumCopies = 1;
+        snprintf(hd.cupsPageSizeName, sizeof(hd.cupsPageSizeName), "%s", argv[5]);
+        cupsRasterWriteHeader2(r, &hd);
+        unsigned char *row = malloc(hd.cupsBytesPerLine);
+        for (int y = 0; y < h; y++) {
+            if (fread(row, 1, hd.cupsBytesPerLine, stdin) != hd.cupsBytesPerLine) {
+                fprintf(stderr, "short pbm\n");
+                return 1;
+            }
+            cupsRasterWritePixels(r, row, hd.cupsBytesPerLine);
+        }
+        free(row);
+        pages++;
+    }
+    cupsRasterClose(r);
+    fprintf(stderr, "wrote %d page(s)\n", pages);
+    return 0;
+}
