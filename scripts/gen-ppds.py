@@ -276,7 +276,7 @@ def ppd_text(stem, model, mdls, cmd, proto, firmware, version):
 
 
 def main():
-    version = sys.argv[1] if len(sys.argv) > 1 else "0.1.0"
+    version = sys.argv[1] if len(sys.argv) > 1 else open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "VERSION")).read().strip()
     out = sys.argv[2] if len(sys.argv) > 2 else OUT
     os.makedirs(out, exist_ok=True)
     stems = [m[0] for m in MODELS]

@@ -108,7 +108,7 @@ utility did for the P1100w series. The rest is left out:
 
    Then, under **Use**, choose **Select Software…** and pick the entry that
    ends in **hpjbig** (for example "HP LaserJet Professional P1102w, hpjbig
-   0.2.40"). If macOS picked another driver by itself, remove the printer and
+   0.0.1-dev.52"). If macOS picked another driver by itself, remove the printer and
    add it again this way.
 4. Print a test page.
 
@@ -118,7 +118,8 @@ Install the newer `.pkg` the same way. Printers that already use an hpjbig
 driver are moved to the new version by the installer, keeping their
 settings (paper size, density and so on); nothing needs to be removed or
 added again. To check, open the printer's queue, click the **i** button and
-look at **Driver Version**: each build has its own number. The same update
+look at **Driver Version**: each build has its own number (a release such
+as `0.0.1`, or `0.0.1-dev.N` for build N of the next one). The same update
 can be run by hand, or previewed with `-n`:
 
 ```

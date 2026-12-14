@@ -1,5 +1,6 @@
 # hp-laserjet-macos-arm64
-VERSION ?= 0.1.0
+# VERSION holds the release number; CI builds add -dev.N (BUILD_NUMBER=N).
+VERSION ?= $(shell cat VERSION)$(if $(BUILD_NUMBER),-dev.$(BUILD_NUMBER),)
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Wno-unused-parameter
 UNAME := $(shell uname -s)

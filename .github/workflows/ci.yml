@@ -13,7 +13,7 @@ permissions:
 env:
   # Every build gets its own version, shown in Printers & Scanners
   # ("Driver Version") so a tester can tell which build a printer uses.
-  VERSION: 0.2.${{ github.run_number }}
+  BUILD_NUMBER: ${{ github.run_number }}
   # Reference implementation for the golden tests.
   FOO2ZJS_SHA: 3bab462024694eb292d9f6a9ea8db97c9db9a342
 
@@ -122,6 +122,7 @@ jobs:
           n=$(grep -c "getting the printer firmware" /Library/Logs/hpjbig-get-firmware.log)
           [ "$n" = 1 ] || { echo "the reinstall downloaded the firmware again ($n)"; exit 1; }
           sudo cat /etc/cups/ppd/hpjbig_old.ppd > now.ppd
+          VERSION=$(cat VERSION)-dev.$BUILD_NUMBER
           grep "^\*FileVersion: \"$VERSION\"" now.ppd
           grep '^\*cupsCommands: "ReportLevels"' now.ppd
           grep '^\*APPrinterUtilityPath' now.ppd

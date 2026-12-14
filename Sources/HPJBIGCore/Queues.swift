@@ -9,7 +9,7 @@ public struct PrinterQueue: Identifiable, Hashable {
     public var id: String { name }
     public var name: String      // the CUPS queue name
     public var info: String      // the name Printers & Scanners shows
-    public var model: String     // printer-make-and-model, "..., hpjbig 0.2.40"
+    public var model: String     // printer-make-and-model, "..., hpjbig 0.0.1-dev.52"
     public var uri: String       // device-uri
 
     public var label: String { info.isEmpty ? name : info }

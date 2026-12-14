@@ -2,7 +2,7 @@
 # Build the unsigned installer: dist/hpjbig-VERSION.pkg
 # Run on macOS after `make swift` (the installer ships the Swift programs).
 set -euo pipefail
-VERSION=${1:-0.1.0}
+VERSION=${1:-$(cat VERSION)}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 B=build
