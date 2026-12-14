@@ -197,6 +197,7 @@ decode(FILE *fp)
     int			bihlen = 0;
     int			imageCnt[5] = {0,0,0,0,0};
     int         	pn = 0;
+    int			jbigActive = 0;	/* a JBIG image is being decoded */
     int         	incrY = 0;
     int			totSize = 0;
 
@@ -351,6 +352,7 @@ decode(FILE *fp)
 			else
 			    debug(0, "Missing image %dx%d!\n", h, w);
 			jbg_dec_free(&s[pn]);
+			jbigActive = 0;
 		    }
 		}
 	    }
@@ -412,10 +414,19 @@ decode(FILE *fp)
 		    if (rc != 1) break;
 		    printf("	%s(0x%lx)\n", codestr, (long) item.type);
 		    print_bih(bih);
-		    if (DecFile)
+		    /*
+		     * Local change: HP's own filter splits a large image
+		     * into 64 KB XQX_JBIG records, each after an
+		     * XQX_START_PLANE that repeats the BIH.  While an image
+		     * is still being decoded, a repeated BIH continues it.
+		     */
+		    if (DecFile && jbigActive)
+			printf("	(continues the image above)\n");
+		    else if (DecFile)
 		    {
 			size_t	cnt;
 
+			jbigActive = 1;
 			jbg_dec_init(&s[pn]);
 			rc = jbg_dec_in(&s[pn], bih, bihlen, &cnt);
 			if (rc == JBG_EIMPL)

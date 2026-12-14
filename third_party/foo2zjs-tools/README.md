@@ -18,4 +18,6 @@ Local change: `zjsdecode.c` and `xqxdecode.c` have a small `pjl_magic_next`
 helper so the PJL header loop stops at the stream's magic number (directly
 or after a UEL). HP's own drivers write PJL lines that the original
 exact-match checks don't recognise, and the decoders then read the binary
-stream as text. The rest of both files is unchanged.
+stream as text. `xqxdecode.c` also continues an image when HP's filter
+splits it into 64 KB records, each after a plane header that repeats the
+JBIG header. The rest of both files is unchanged.
