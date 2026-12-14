@@ -205,10 +205,24 @@ find "$X" -type f \( -name rasterToHPZJS -o -name commandToHPZJS -o -name raster
         END { flush() }' | head -4000
     # Stripped programs have few function names: show the code just before
     # and after each place that uses a status word as well.
-    otool -arch "$a" -tvV "$f" 2>/dev/null > "$WORK/dis.txt"
+    otool -arch "$a" -tvV "$f" > "$WORK/dis.txt" 2> "$WORK/dis.err"
+    echo "      otool: $(wc -l < "$WORK/dis.txt" | tr -d ' ') lines; $(head -c 300 "$WORK/dis.err" | tr '\n' ' ')"
+    if [ "$(basename "$f")" = rastertozjs ]; then
+        echo "      the filter's own tables:"
+        python3 -I "$ROOT/scripts/hp-status-tables.py" "$f" 2>&1 | sed 's/^/         /'
+    fi
     echo "      around each use of a status word:"
     awk 'NR==FNR { if ($0 ~ /media-|toner|door|cover|USTATUS DEVICE code|INFO STATUS code|STATE: none|offline/) { for (i=FNR-160;i<=FNR+40;i++) want[i]=1 } next }
          (FNR in want) { if (FNR != last+1) print "        ----"; print "        " $0; last=FNR }' "$WORK/dis.txt" "$WORK/dis.txt" | head -3000
+done
+echo "-- the messages HP's PPDs gave those states (English, and which languages)"
+for m in 'HP LaserJet Professional P1102w' 'HP LaserJet P1005'; do
+    p=$(awk -F'\t' -v m="$m" 'index($0, m) { print $4; exit }' "$WORK/ppd-filters.txt")
+    [ -n "$p" ] || { echo "   (no PPD found for $m)"; continue; }
+    echo "   ${p#"$X"/}:"
+    { gzip -dc "$p" 2>/dev/null || cat "$p"; } > "$WORK/ppd.txt"
+    LC_ALL=C grep -a -E '^\*(cupsIPPReason|APStatusMonitorPath|cupsStatus|cupsStateReason|StatusMessage)' "$WORK/ppd.txt" | head -60 | sed 's/^/      /'
+    echo "      languages with their own: $(LC_ALL=C grep -a -oE '^\*[a-z][a-z](_[A-Z][A-Z])?\.cupsIPPReason' "$WORK/ppd.txt" | sed 's/\..*//; s/\*//' | sort -u | tr '\n' ' ')"
 done
 echo "-- the P1100 utility: how it finds the printer and sets up Wi-Fi:"
 find "$X" -type d -name 'HP LaserJet Professional Utility.app' | while IFS= read -r a; do
