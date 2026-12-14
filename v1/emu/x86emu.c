@@ -843,7 +843,9 @@ static void *bsdthread_main(void *p)
     gil_lock();
     register_thread();
     new_engine();
-    enter_thread(pthread_reg.threadstart, self, ts->port, func, arg, stack, flags,
+    /* the kernel tells libpthread it set the thread's TSD base (we do, through GS);
+       _pthread_start crashes on purpose without PTHREAD_START_TSD_BASE_SET */
+    enter_thread(pthread_reg.threadstart, self, ts->port, func, arg, stack, flags | 0x10000000,
                  entry_rsp(pthread_reg.threadstart, stack), self + pthread_reg.tsd_offset);
     TRACE("thread %#x starts\n", ts->port);
     run_guest(pthread_reg.threadstart);
