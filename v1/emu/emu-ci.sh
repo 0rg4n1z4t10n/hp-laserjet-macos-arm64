@@ -190,15 +190,19 @@ if [ -n "${HP_DMG:-}" ]; then
     # under Rosetta and with each of HP's Intel-only filters run in hpv1-x86.  Not counted as
     # failures yet; this shows how far the emulator gets.
     kinds_test() {
-        local d=/Library/Printers/hpv1test summary=""
+        local d=/Library/Printers/hpv1test summary="" p
+        # decompressed once (a grep that stops early would break a gzip pipe, and pipefail is on)
+        rm -rf "$B/ppdtxt"; mkdir -p "$B/ppdtxt"
+        for p in "$B"/ppds/*; do
+            gzip -dc "$p" > "$B/ppdtxt/$(basename "$p" .gz)" 2>/dev/null || cp "$p" "$B/ppdtxt/$(basename "$p" .gz)"
+        done
+        echo "-- $(ls "$B/ppdtxt" | wc -l | tr -d ' ') HP printer files"
         sudo mkdir -p "$d"; sudo install -m 755 "$B/hpv1-x86" "$d/hpv1-x86"
         while IFS=$'\t' read -r name nick; do
-            local ppd="" p
-            for p in "$B"/ppds/*; do
-                { gzip -dc "$p" 2>/dev/null || cat "$p"; } | LC_ALL=C grep -a -q -F "$nick" && { ppd=$p; break; }
-            done
+            local ppd
+            ppd=$(LC_ALL=C grep -a -l -F "$nick" "$B"/ppdtxt/* 2>/dev/null | head -1)
             [ -n "$ppd" ] || { summary+="$name: no printer file"$'\n'; continue; }
-            { gzip -dc "$ppd" 2>/dev/null || cat "$ppd"; } > "$B/k-$name.ppd"
+            cp "$ppd" "$B/k-$name.ppd"
             cp "$B/k-$name.ppd" "$B/k-$name-emu.ppd"
             local wrapped="" prog
             for prog in $(sed -n 's/^\*cupsFilter2\{0,1\}: *"\([^"]*\)".*/\1/p' "$B/k-$name.ppd" | awk '{print $NF}' | sort -u); do
@@ -227,8 +231,9 @@ if [ -n "${HP_DMG:-}" ]; then
             summary+="$name ($wrapped): Rosetta exit $rc_rosetta, $ra bytes, ${t_rosetta} s; hpv1-x86 exit $rc_emu, $ea bytes, ${t_emu} s; same: $same"$'\n'
             if [ $same = no ]; then
                 echo "-- $name in hpv1-x86, messages:"
-                grep -v '^DEBUG' "$B/k-$name-emu.log" | head -12
-                grep -h "hpv1-x86" "$B/k-$name-emu.log" | head -5
+                grep -v '^DEBUG' "$B/k-$name-emu.log" | grep -v '^cupsfilter: File' | head -16
+                grep -h -A2 "^  r12\|  code:" "$B/k-$name-emu.log" | head -6
+                [ $rc_emu = 0 ] && cmp "$B/k-$name-rosetta.prn" "$B/k-$name-emu.prn" | head -2
             fi
         done <<'KINDS'
 M1132	NickName: "HP LaserJet Professional M1130 MFP
