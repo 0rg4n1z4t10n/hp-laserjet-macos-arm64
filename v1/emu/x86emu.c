@@ -80,10 +80,15 @@ static void die(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    fputs("hpv1-x86: ", stderr);
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    char msg[2048];
+    vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    fprintf(stderr, "hpv1-x86: %s\n", msg);
+    const char *log = getenv("HPV1_X86_LOG");    /* where a caller that drops our stderr can look */
+    if (log) {
+        FILE *f = fopen(log, "a");
+        if (f) { fprintf(f, "hpv1-x86 (pid %d): %s\n", (int)getpid(), msg); fclose(f); }
+    }
     exit(127);
 }
 
@@ -474,12 +479,6 @@ __attribute__((constructor(101))) static void hold_window(void)
     }
 }
 
-static void release_window(void)
-{
-    if (resv_hi) mach_vm_deallocate(mach_task_self(), resv_lo, resv_hi - resv_lo);
-    resv_lo = resv_hi = 0;
-}
-
 static struct image load_image(const char *path, bool main_exe)
 {
     size_t len;
@@ -499,9 +498,11 @@ static struct image load_image(const char *path, bool main_exe)
     mach_vm_address_t at = lo;
     kern_return_t kr = KERN_FAILURE;
     bool pie = !main_exe || (mh->flags & MH_PIE);
-    if (main_exe) release_window();
+    /* inside the range held since startup: replace that part in one step, so no other thread
+       of ours can take the addresses in between */
+    bool in_resv = resv_hi && lo >= resv_lo && lo + size <= resv_hi;
     if (main_exe && lo % HPAGE == 0)
-        kr = mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED);
+        kr = mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED | (in_resv ? VM_FLAGS_OVERWRITE : 0));
     if (kr != KERN_SUCCESS) {
         if (!pie) {
             /* Older programs (not PIE) were linked to load at 0x100000000, which an arm64
@@ -523,7 +524,8 @@ static struct image load_image(const char *path, bool main_exe)
                         (unsigned long long)lo, (unsigned long long)hi);
                 mach_vm_address_t r = lo; mach_vm_size_t rs; vm_region_basic_info_data_64_t bi;
                 mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t on;
-                if (mach_vm_region(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on) == KERN_SUCCESS && r < hi) {
+                if (!(resv_hi && lo >= resv_lo && hi <= resv_hi) &&
+                    mach_vm_region(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on) == KERN_SUCCESS && r < hi) {
                     vm_region_extended_info_data_t xi; mach_vm_address_t xr = r; mach_vm_size_t xs;
                     mach_msg_type_number_t xc = VM_REGION_EXTENDED_INFO_COUNT;
                     unsigned tag = mach_vm_region(mach_task_self(), &xr, &xs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&xi, &xc, &on) ? 0 : xi.user_tag;

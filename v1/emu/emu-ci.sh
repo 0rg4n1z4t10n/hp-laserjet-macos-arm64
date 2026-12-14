@@ -149,7 +149,7 @@ if [ -n "${HP_DMG:-}" ]; then
         [ -f "$B/$n.ppd" ] || { echo "FAIL: no printer file for $n"; FAILS=$((FAILS+1)); return; }
         sudo mkdir -p "$d"
         sudo install -m 755 "$B/hpv1-x86" "$d/hpv1-x86"
-        printf '#!/bin/sh\nHPV1_X86_STATS=1; export HPV1_X86_STATS\nexec %s/hpv1-x86 %s "$@"\n' "$d" "$f" | sudo tee "$d/$n-filter" > /dev/null
+        printf '#!/bin/sh\nHPV1_X86_STATS=1; HPV1_X86_LOG=/tmp/hpv1-x86-errors.log; export HPV1_X86_STATS HPV1_X86_LOG\nexec %s/hpv1-x86 %s "$@"\n' "$d" "$f" | sudo tee "$d/$n-filter" > /dev/null
         sudo chmod 755 "$d/$n-filter"; sudo chown -R root:wheel "$d"
         sed "s#$f#$d/$n-filter#g" "$B/$n.ppd" > "$B/$n-emu.ppd"
         grep -n "cupsFilter" "$B/$n-emu.ppd"
@@ -170,7 +170,8 @@ if [ -n "${HP_DMG:-}" ]; then
         grep -q "$(basename "$f")" "$B/$n-cups-rosetta.log" || { echo "HP's filter did not run under Rosetta"; ran=no; }
         grep -q "$n-filter" "$B/$n-cups-emu.log" || { echo "HP's filter did not run in hpv1-x86"; ran=no; }
         if [ $ran = yes ] && [ "$a" = "$b" ] && [ "$(wc -c < "$B/$n-cups-rosetta.prn")" -gt 10000 ]; then echo "PASS: $n page through CUPS same as Rosetta"
-        else echo "FAIL: $n page through CUPS"; FAILS=$((FAILS+1)); cmp "$B/$n-cups-rosetta.prn" "$B/$n-cups-emu.prn" | head -3; fi
+        else echo "FAIL: $n page through CUPS"; FAILS=$((FAILS+1)); cmp "$B/$n-cups-rosetta.prn" "$B/$n-cups-emu.prn" | head -3
+             echo "-- emulator errors:"; cat /tmp/hpv1-x86-errors.log 2>/dev/null; fi
     }
     cups_test p1005 "$ZJS"
     # (not the P1102w: cupsfilter gives no DEVICE_URI, and HP's filter crashes without one, under
