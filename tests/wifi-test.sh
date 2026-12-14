@@ -13,7 +13,8 @@ FAILS=0
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 
-[ -x "$B/hpjbig-wifi" ] || make "$B/hpjbig-wifi" >/dev/null
+WIFI_BIN=${WIFI_BIN:-$B/hpjbig-wifi}
+[ -x "$WIFI_BIN" ] || make "$B/hpjbig-wifi" >/dev/null
 python3 -I tests/fake-ledm.py "$PORT" "$OUT/puts.log" &
 srv=$!
 trap 'kill $srv 2>/dev/null' EXIT
@@ -21,7 +22,7 @@ for i in $(seq 1 50); do
     (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break
     sleep 0.1
 done
-W="$B/hpjbig-wifi --host 127.0.0.1:$PORT"
+W="$WIFI_BIN --host 127.0.0.1:$PORT"
 
 $W status > "$OUT/status1.txt" 2>&1
 if grep -q 'Wi-Fi adapter: Wifi0 (radio off)' "$OUT/status1.txt" && grep -q 'Network: *(none)' "$OUT/status1.txt"; then

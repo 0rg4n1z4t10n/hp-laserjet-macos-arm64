@@ -113,6 +113,34 @@ jobs:
             build/test-out/*.txt
             build/queue-out/*.txt
 
+  swift:
+    # The Swift version of the programs, checked byte for byte against the
+    # C version (the reference) for every printer file.
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sw_vers
+          swift --version
+      - name: Build the C version (the reference)
+        run: make all decoders
+      - name: Build the Swift version
+        run: swift build -c release 2>&1 | tee swift-build.log
+      - name: Swift unit tests
+        run: swift test
+      - name: Compare Swift with C
+        run: ./tests/swift-vs-c.sh
+      - name: Universal build (Apple silicon and Intel)
+        run: |
+          swift build -c release --arch arm64 --arch x86_64
+          bin=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)
+          for f in rastertohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared; do
+            echo "$f: $(lipo -archs "$bin/$f")"
+          done
+
   hp-oracle:
     # Conformance against HP's original Intel drivers, run natively on an
     # Intel Mac.  HP's package is downloaded from Apple during the run and
