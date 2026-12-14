@@ -74,6 +74,7 @@ static void die(const char *fmt, ...)
 /* ---------- pages ---------- */
 
 #define GPAGE 0x1000ULL                 /* guest (Intel) page */
+#define PAGEZERO_END 0x200000000ULL   /* we link with -pagezero_size 0x200000000 */
 static uint64_t HPAGE;                  /* host page, 16 KB on Apple silicon */
 #define DOWN(x, p) ((x) & ~((p) - 1))
 #define UP(x, p) (((x) + (p) - 1) & ~((p) - 1))
@@ -227,6 +228,16 @@ static bool may_replace(uint64_t start, uint64_t end)
 /* ---------- Unicorn ---------- */
 
 static uc_engine *uc;
+/* Older Intel programs (not PIE, no rebase information) must sit at the address they were
+   linked for, usually 0x100000000. An arm64 process can't map anything below its own page
+   zero (4 GB, and we link ours at 8 GB), so the Intel program's copy lives elsewhere in our
+   memory and Unicorn shows it to the Intel code at its own address: the "window".
+   System calls that pass addresses in the window get them translated. */
+static uint64_t win_lo, win_hi, win_host;
+static inline bool in_win(uint64_t a) { return a >= win_lo && a < win_hi; }
+static inline uint64_t xl(uint64_t a) { return in_win(a) ? a - win_lo + win_host : a; }
+static inline bool in_win_host(uint64_t a) { return win_host && a >= win_host && a < win_host + (win_hi - win_lo); }
+static inline uint64_t unxl(uint64_t a) { return in_win_host(a) ? a - win_host + win_lo : a; }
 static uint8_t *commpage;               /* host buffer behind the Intel commpage */
 #define COMMPAGE 0x00007fffffe00000ULL
 
@@ -426,9 +437,37 @@ static struct image load_image(const char *path, bool main_exe)
                     fixups = true;
                 if (c->cmd == LC_DYLD_CHAINED_FIXUPS) fixups = true;
             }
-            if (!fixups)
-                die("%s must load at %#llx, which this Mac reserves for itself, and it carries no "
-                    "information for moving it elsewhere", path, (unsigned long long)lo);
+            if (!fixups) {
+                if (lo % GPAGE || hi > PAGEZERO_END)
+                    die("%s must load at %#llx-%#llx, which this Mac reserves for itself", path,
+                        (unsigned long long)lo, (unsigned long long)hi);
+                mach_vm_address_t r = lo; mach_vm_size_t rs; vm_region_basic_info_data_64_t bi;
+                mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t on;
+                if (mach_vm_region(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on) == KERN_SUCCESS && r < hi)
+                    die("%s must load at %#llx, where this process already has memory", path, (unsigned long long)lo);
+                at = 0;
+                if (mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_ANYWHERE)) die("no memory for %s", path);
+                win_lo = lo; win_hi = lo + size; win_host = at;
+                owned_add(at, at + size);
+                gprot_set(at, size, PROT_READ | PROT_WRITE);
+                uc_err ue = uc_mem_map_ptr(uc, lo, size, UC_PROT_ALL, (void *)(uintptr_t)at);
+                if (ue) die("Unicorn can't show %s at %#llx: %s", path, (unsigned long long)lo, uc_strerror(ue));
+                struct image im = { .base = lo, .slide = 0, .flags = mh->flags };
+                lc = (struct load_command *)(mh + 1);
+                for (uint32_t i = 0; i < mh->ncmds; i++, lc = (struct load_command *)((uint8_t *)lc + lc->cmdsize)) {
+                    if (lc->cmd == LC_SEGMENT_64) {
+                        struct segment_command_64 *sg = (struct segment_command_64 *)lc;
+                        if (sg->initprot == 0 && sg->maxprot == 0 && sg->filesize == 0) continue;
+                        if (sg->fileoff + sg->filesize > len) die("%s is truncated", path);
+                        memcpy((void *)(uintptr_t)xl(sg->vmaddr), file + sg->fileoff, sg->filesize);
+                    } else if (lc->cmd == LC_UNIXTHREAD && ((uint32_t *)(lc + 1))[0] == 4) {
+                        im.entry = ((uint64_t *)((uint32_t *)(lc + 1) + 2))[16];
+                    }
+                }
+                TRACE("%s is not relocatable: shown to the Intel code at %#llx-%#llx, kept at %#llx\n",
+                      path, (unsigned long long)lo, (unsigned long long)win_hi, (unsigned long long)at);
+                return im;
+            }
             TRACE("%s is not PIE; moving it away from %#llx and letting dyld rebase it\n",
                   path, (unsigned long long)lo);
         }
@@ -705,7 +744,8 @@ static int64_t emu_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd
         }
     }
     owned_add(hs, he);
-    gprot_set(addr, glen, prot);
+    gprot_set(addr, glen, in_win_host(addr) ? PROT_READ | PROT_WRITE : prot);
+    if (in_win_host(addr)) uc_ctl_remove_cache(uc, unxl(addr), unxl(addr) + glen);
     for (uint64_t a = hs; a < he; a += HPAGE)
         mprotect((void *)(uintptr_t)a, HPAGE, union_prot(a));
     uc_forget(hs, he);
@@ -715,6 +755,7 @@ static int64_t emu_mmap(uint64_t addr, uint64_t len, int prot, int flags, int fd
 static int emu_munmap(uint64_t addr, uint64_t len)
 {
     if (addr % GPAGE || len == 0) return EINVAL;
+    if (in_win_host(addr)) return 0;            /* the window stays */
     uint64_t end = addr + UP(len, GPAGE);
     if (!may_replace(addr, end)) return EINVAL;
     uint64_t hs = UP(addr, HPAGE), he = DOWN(end, HPAGE);
@@ -730,6 +771,7 @@ static int emu_munmap(uint64_t addr, uint64_t len)
 static int emu_mprotect(uint64_t addr, uint64_t len, int prot)
 {
     if (addr % GPAGE) return EINVAL;
+    if (in_win_host(addr)) return 0;            /* the window stays readable and writable */
     uint64_t end = addr + UP(len, GPAGE);
     gprot_set(addr, end - addr, prot);
     for (uint64_t a = DOWN(addr, HPAGE); a < end; a += HPAGE)
@@ -758,6 +800,20 @@ static void hook_syscall(uc_engine *u, void *user)
     a[7] = rd64(rsp + 16);
     int cls = (int)(rax >> 24), num = (int)(rax & 0xffffff);
     uint64_t r0 = 0, r1 = 0;
+    if (win_host) {
+        /* addresses in the window, in any argument but file offsets */
+        int off = -1;
+        if (cls == SC_UNIX) {
+            if (num == 153 || num == 154) off = 3;            /* pread, pwrite */
+            else if (num == 199 || num == 200 || num == 201) off = 1;  /* lseek, truncate, ftruncate */
+            else if (num == 197) off = 5;                       /* mmap */
+        }
+        for (int i = 0; i < 8; i++) if (i != off) a[i] = xl(a[i]);
+        if (cls == SC_UNIX && (num == 120 || num == 121)) {   /* readv, writev: the iovecs too */
+            uint64_t *iov = (uint64_t *)(uintptr_t)a[1];
+            for (uint64_t i = 0; i < a[2] && i < 1024; i++) iov[2 * i] = xl(iov[2 * i]);
+        }
+    }
     bool err = false;
     bool handled = true;
 
@@ -853,7 +909,7 @@ static void hook_syscall(uc_engine *u, void *user)
         case 74: { int e = emu_mprotect(a[0], a[1], (int)a[2]); if (e) { err = true; r0 = (uint64_t)e; } break; }
         case 197: {
             int64_t res = emu_mmap(a[0], a[1], (int)a[2], (int)a[3], (int)a[4], a[5]);
-            if (res < 0) { err = true; r0 = (uint64_t)-res; } else r0 = (uint64_t)res;
+            if (res < 0) { err = true; r0 = (uint64_t)-res; } else r0 = unxl((uint64_t)res);
             break;
         }
         case 202: {                             /* sysctl(name, namelen, old, oldlenp, new, newlen) */
@@ -1062,6 +1118,11 @@ int main(int argc, char **argv)
     uc_err err = uc_open(UC_ARCH_X86, UC_MODE_64, &uc);
     if (err) die("Unicorn: %s", uc_strerror(err));
     uc_ctl_set_cpu_model(uc, UC_CPU_X86_NEHALEM);
+    /* Nehalem has no XSAVE, so Unicorn leaves SSE switched off; switch it on as macOS does */
+    uint64_t cr4;
+    uc_reg_read(uc, UC_X86_REG_CR4, &cr4);
+    cr4 |= (1 << 9) | (1 << 10);                /* OSFXSR, OSXMMEXCPT */
+    uc_reg_write(uc, UC_X86_REG_CR4, &cr4);
 
     struct image main_im = load_image(exe, true);
     struct image dyld_im = load_image("/usr/lib/dyld", false);

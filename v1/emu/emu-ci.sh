@@ -17,7 +17,7 @@ if [ ! -f "$UC/lib/libunicorn.a" ]; then
     cmake --build "$B/uc-build" -j "$(sysctl -n hw.ncpu)" > "$B/uc-build.log"
     cmake --install "$B/uc-build" > /dev/null
 fi
-cc -O2 -g -Wall -Wextra -Wno-unused-parameter -I"$UC/include" -o "$B/hpv1-x86" v1/emu/x86emu.c "$UC/lib/libunicorn.a" -lpthread -lm || exit 1
+cc -O2 -g -Wall -Wextra -Wno-unused-parameter -I"$UC/include" -Wl,-pagezero_size,0x200000000 -o "$B/hpv1-x86" v1/emu/x86emu.c "$UC/lib/libunicorn.a" -lpthread -lm || exit 1
 cc -arch x86_64 -O1 -o "$B/hello" v1/emu/tests/hello.c || exit 1
 cc -arch x86_64 -O1 -fobjc-arc -framework Foundation -o "$B/hello-objc" v1/emu/tests/hello.m || exit 1
 
