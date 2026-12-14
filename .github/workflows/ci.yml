@@ -52,7 +52,7 @@ jobs:
             echo "$f: $(lipo -archs "$f")"
           done
 
-      - name: Tests (golden + cupsfilter chain)
+      - name: Tests (golden + filter on a cupsfilter raster)
         run: FOO2ZJS_DIR="$RUNNER_TEMP/foo2zjs" ./tests/run-tests.sh
 
       - name: Build installer
@@ -68,6 +68,18 @@ jobs:
 
       - name: Print through cupsd (sandboxed filter, fake network printer)
         run: ./tests/cups-queue-test.sh
+
+      - name: Firmware helper (downloads Apple's signed HP package)
+        if: matrix.os == 'macos-15'
+        run: |
+          sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware
+          ls -l /Library/Printers/hpjbig/firmware
+          for f in sihpP1005.dl sihpP1006.dl; do
+            test "$(head -c 2 /Library/Printers/hpjbig/firmware/$f | xxd -p)" = beef
+          done
+          # No printer is attached here: a scan should find nothing and exit 0.
+          sudo /Library/Printers/hpjbig/libexec/hpjbig-firmwared --scan
+          tail -5 /Library/Logs/hpjbig-firmwared.log || true
 
       - name: Uninstall
         run: |

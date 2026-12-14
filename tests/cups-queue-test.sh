@@ -23,23 +23,6 @@ while read -r model proto ulx uly; do
     lpid=$!
     sleep 1
     gzip -dc "$PPDDIR/hpjbig-$model.ppd.gz" > "$OUT/$model.ppd"
-    # cupsfilter with the installed, root-owned filter: the whole macOS
-    # chain from PDF to printer data, without cupsd.
-    full=$OUT/$model.full.$proto
-    if HPJBIG_ASSUME_FIRMWARE=1 cupsfilter -p "$OUT/$model.ppd" -m printer/foo tests/testpage.pdf \
-            > "$full" 2> "$full.log" && [ "$(head -c 9 "$full" | tail -c 8)" = "%-12345X" ]; then
-        rm -f "$OUT/$model-full"*
-        "$B/${proto}decode" -d "$OUT/$model-full" < "$full" > /dev/null 2>&1 || true
-        if python3 -I tests/check-page.py "$(ls "$OUT/$model-full"* | sort | head -1)" 1 "$ulx" "$uly"; then
-            echo "PASS: $model full cupsfilter chain ($(wc -c < "$full" | tr -d ' ') bytes)"
-        else
-            echo "FAIL: $model full cupsfilter chain output check"; FAILS=$((FAILS + 1))
-        fi
-    else
-        echo "FAIL: $model full cupsfilter chain"; FAILS=$((FAILS + 1))
-        cupsfilter --list-filters -p "$OUT/$model.ppd" -m printer/foo tests/testpage.pdf 2>&1 | sed 's/^/  filters: /' || true
-        grep -vE '^DEBUG2' "$full.log" | head -30 || true
-    fi
     sudo lpadmin -p "$q" -E -v socket://127.0.0.1:9100 -P "$OUT/$model.ppd"
     sudo cupsenable "$q"
     lp -d "$q" -t "hpjbig test" tests/testpage.pdf

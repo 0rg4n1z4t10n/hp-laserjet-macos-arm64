@@ -110,7 +110,7 @@ fi
 CANDS=$WORK/candidates.txt
 find "$SRC_DIR" -type f \( -iname '*p1005*' -o -iname '*p1006*' -o -iname '*p1007*' \
     -o -iname '*p1008*' -o -iname 'sihp*' -o -iname '*.dl' -o -iname '*.fw' \
-    -o -iname '*.fw.gz' \) 2>/dev/null | sort > "$CANDS" || true
+    -o -iname '*.fw.gz' -o -iname 'hp100[5-8].acl' \) ! -iname '*.icns' ! -iname '*.ppd*' ! -path '*/PPDs/*' 2>/dev/null | sort > "$CANDS" || true
 
 if [ "$LIST" = 1 ]; then
     log "firmware candidates in $SRC_DIR:"
@@ -127,6 +127,14 @@ to_dl() {
         *.gz) gzip -dc "$in" > "$raw" 2>/dev/null || return 1 ;;
         *) cp "$in" "$raw" ;;
     esac
+    # HP's macOS driver keeps the firmware as "HP1005.acl": an 8-digit date
+    # (for example 20080505) followed by the ARM ELF image that arm2hpdl
+    # wraps.  Drop the date.
+    if [ "$(head -c 4 "$raw" | od -An -tx1 | tr -d ' \n')" != 7f454c46 ] \
+        && [ "$(head -c 12 "$raw" | tail -c 4 | od -An -tx1 | tr -d ' \n')" = 7f454c46 ] \
+        && head -c 8 "$raw" | LC_ALL=C grep -qE '^[0-9]{8}$'; then
+        tail -c +9 "$raw" > "$raw.elf" && mv "$raw.elf" "$raw"
+    fi
     "$ARM2HPDL" "$raw" > "$out" 2>/dev/null || return 1
     local size magic
     size=$(wc -c < "$out" | tr -d ' ')

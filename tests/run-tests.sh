@@ -111,28 +111,9 @@ else
         done
         if [ $ok = 1 ]; then pass "$model: test page decodes and looks right"; else fail "$model: test page check"; fi
 
-        # Full chain, letting cupsfilter run our filter from the PPD.  Only
-        # on macOS: Linux cups-filters routes printer/foo through its own
-        # "universal" filter and never reaches the PPD's filter line.
-        full=$OUT/$model.full.$proto
-        if [ "$(uname -s)" != Darwin ]; then
-            echo "   (full cupsfilter chain runs on macOS only)"
-        elif HPJBIG_ASSUME_FIRMWARE=1 cupsfilter -p "$ppd" -m printer/foo tests/testpage.pdf > "$full" 2> "$full.log" \
-                && [ "$(head -c 9 "$full" | tail -c 8)" = "%-12345X" ]; then
-            "$B/${proto}decode" -d "$OUT/$model-full" < "$full" > /dev/null 2>&1 || true
-            if $PY tests/check-page.py "$(ls "$OUT/$model-full"* | sort | head -1)" 1 "$ulx" "$uly" > "$full.check.txt" 2>&1; then
-                pass "$model: full cupsfilter chain ($(wc -c < "$full" | tr -d ' ') bytes)"
-            else
-                fail "$model: full cupsfilter chain output check"; cat "$full.check.txt"
-            fi
-        else
-            # cupsfilter may refuse a filter that is not owned by root.  The
-            # installed copy is tested the same way in cups-queue-test.sh, so
-            # here this is only a note, with what cupsfilter said.
-            echo "   NOTE: $model: full cupsfilter chain with the build-tree filter did not give printer data"
-            cupsfilter --list-filters -p "$ppd" -m printer/foo tests/testpage.pdf 2>&1 | sed 's/^/     filters: /' || true
-            grep -vE '^DEBUG2' "$full.log" | head -25 | sed 's/^/     /'
-        fi
+        # No full "cupsfilter -m printer/foo" run here: macOS cupsfilter
+        # ends that chain in PostScript and never runs a PPD's filter.  The
+        # whole macOS chain is tested through cupsd in cups-queue-test.sh.
     done <<'EOF'
 HP-LaserJet-Pro-P1102w zjs 192 96
 HP-LaserJet-P1005 xqx 176 84
