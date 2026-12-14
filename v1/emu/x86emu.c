@@ -869,11 +869,13 @@ static void hook_syscall(uc_engine *u, void *user)
             }
             break;
         case 15: {                              /* mach_vm_map */
+            int want = (int)a[5] & 7;
             a[5] &= ~(uint64_t)VM_PROT_EXECUTE;
             r0 = host_call(-num, a).x0;
             if (r0 == KERN_SUCCESS) {
                 uint64_t at = *(uint64_t *)(uintptr_t)a[1];
                 owned_add(at, at + UP(a[2], HPAGE));
+                gprot_set(at, UP(a[2], HPAGE), want);
                 uc_forget(at, at + UP(a[2], HPAGE));
             }
             break;
