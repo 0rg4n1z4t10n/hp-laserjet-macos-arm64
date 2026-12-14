@@ -1137,9 +1137,13 @@ static int cmd_join(xport_t *x, const char *ssid, const char *enc_opt, int pw_st
     status_t st;
     vsa_t v[16], before[16];
     int nbefore = 0;
-    for (int t = 0; t < wait_s;) {
+    /* Time is wall-clock: each round's requests (and a Bonjour lookup that
+     * finds nothing) take seconds of their own. */
+    time_t t0 = time(NULL);
+    int said = 0;
+    for (int t = 0; t < wait_s; t = (int)(time(NULL) - t0)) {
         sleep(5);
-        t += 5;
+        t = (int)(time(NULL) - t0);
         get_status(x, &ad, &st);
         if (usable_ip(st.ip) && !strcmp(st.ssid, ssid)) {
             printf("Joined.  IP address: %s\n", st.ip);
@@ -1159,7 +1163,7 @@ static int cmd_join(xport_t *x, const char *ssid, const char *enc_opt, int pw_st
         }
         memcpy(before, v, nb * sizeof(v[0]));
         nbefore = nb;
-        if (t % 30 == 0) { printf("  still waiting (%d s)...\n", t); fflush(stdout); }
+        if (t / 30 > said) { said = t / 30; printf("  still waiting (%d s)...\n", t); fflush(stdout); }
     }
     printf("The printer has not connected to \"%s\" after %d seconds.\n", ssid, wait_s);
     print_vsa(v, get_vsa(x, &ad, v, 16));

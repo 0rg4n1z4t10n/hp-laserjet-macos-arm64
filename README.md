@@ -104,7 +104,8 @@ utility did for the P1100w series. The rest is left out:
 3. Add the printer in **System Settings > Printers & Scanners > Add Printer**:
    - **USB:** pick the printer in the list.
    - **P1102w over Wi-Fi:** choose the **IP** tab, enter the printer's IP
-     address, and set **Protocol** to **HP Jetdirect – Socket**.
+     address, and set **Protocol** to **HP Jetdirect – Socket**. (Many P1102w
+     printers also do AirPrint on their own, with no driver.)
 
    Then, under **Use**, choose **Select Software…** and pick the entry that
    ends in **hpjbig** (for example "HP LaserJet Professional P1102w, hpjbig

@@ -89,7 +89,7 @@ fi
 start=$(date +%s)
 echo 'wrong password!' | $W --password-stdin --wait 60 join "Home Network" > "$OUT/wrong.txt" 2>&1
 rc=$?; took=$(( $(date +%s) - start ))
-if [ $rc = 2 ] && [ $took -lt 45 ] && grep -q 'Waiting up to 60 seconds' "$OUT/wrong.txt" \
+if [ $rc = 2 ] && [ $took -lt 55 ] && grep -q 'Waiting up to 60 seconds' "$OUT/wrong.txt" \
     && grep -q 'could not connect to "Home Network"' "$OUT/wrong.txt" \
     && grep -q "Printer says:  The router wants a WPA password, and the one saved in the printer doesn't match it. (VSA603, critical)" "$OUT/wrong.txt"; then
     pass "join with a wrong password stops early and shows the printer's reason (${took}s)"

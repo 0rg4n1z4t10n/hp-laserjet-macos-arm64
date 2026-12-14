@@ -200,11 +200,14 @@ func cmdJoin(_ c: LEDMClient, ssid: String, security: String?, passwordStdin: Bo
         return 0
     }
     print("Waiting up to \(wait) seconds for it to connect (it can take 2 minutes)...")
-    var t = 0
+    // Time is wall-clock: each round's requests (and a Bonjour lookup that
+    // finds nothing) take seconds of their own.
+    let t0 = Date()
+    var t = 0, said = 0
     var blockedBefore: [VSACode] = []
     while t < wait {
         sleep(5)
-        t += 5
+        t = Int(Date().timeIntervalSince(t0))
         let st = c.status(ad)
         if usableIP(st.ip) && st.ssid == ssid {
             print("Joined.  IP address: \(st.ip)")
@@ -222,7 +225,7 @@ func cmdJoin(_ c: LEDMClient, ssid: String, security: String?, passwordStdin: Bo
             return 2
         }
         blockedBefore = blocked
-        if t % 30 == 0 { print("  still waiting (\(t) s)...") }
+        if t / 30 > said { said = t / 30; print("  still waiting (\(t) s)...") }
     }
     print("The printer has not connected to \"\(ssid)\" after \(wait) seconds.")
     printVSA(c.vsaCodes(ad))
