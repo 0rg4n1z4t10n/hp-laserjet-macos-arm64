@@ -210,7 +210,7 @@ if [ -n "${HP_DMG:-}" ]; then
                 [ -f "$prog" ] || continue
                 lipo -archs "$prog" 2>/dev/null | grep -qw arm64 && continue
                 local w=$d/k-$name-$(basename "$prog")
-                printf '#!/bin/sh\nHPV1_X86_LOG=/tmp/hpv1-x86-errors.log; export HPV1_X86_LOG\nexec %s/hpv1-x86 %s "$@"\n' "$d" "$prog" | sudo tee "$w" > /dev/null
+                printf '#!/bin/sh\nHPV1_X86_LOG=/tmp/hpv1-x86-errors.log; export HPV1_X86_LOG\n[ -f /tmp/hpv1-trace ] && { HPV1_X86_TRACE=1; export HPV1_X86_TRACE; }\nexec %s/hpv1-x86 %s "$@"\n' "$d" "$prog" | sudo tee "$w" > /dev/null
                 sudo chmod 755 "$w"
                 sed -i '' "s#$prog#$w#g" "$B/k-$name-emu.ppd"
                 wrapped+="$(basename "$prog") "
@@ -234,6 +234,21 @@ if [ -n "${HP_DMG:-}" ]; then
                 grep -v '^DEBUG' "$B/k-$name-emu.log" | grep -v '^cupsfilter: File' | head -16
                 grep -h -A2 "^  r12\|  code:" "$B/k-$name-emu.log" | head -6
                 [ $rc_emu = 0 ] && cmp "$B/k-$name-rosetta.prn" "$B/k-$name-emu.prn" | head -2
+                if [ $rc_emu != 0 ]; then
+                    # once more with every system call written down
+                    touch /tmp/hpv1-trace
+                    limit 150 cupsfilter -e -p "$B/k-$name-emu.ppd" -m printer/foo -o media=Letter -o page-ranges=1 \
+                        tests/testpage.pdf > /dev/null 2> "$B/k-$name-trace.log" < /dev/null
+                    rm -f /tmp/hpv1-trace
+                    local tl=$B/k-$name-trace.log
+                    echo "-- $name traced: $(grep -c '^hpv1-x86: ' "$tl") lines; mach calls that failed:"
+                    grep '^hpv1-x86: mach ' "$tl" | grep -v ') = 0$' | sed -E 's/\(.*\) = / = /' | sort | uniq -c | sort -rn | head -12
+                    echo "-- $name: system calls that failed (by call):"
+                    grep -E '^hpv1-x86: [a-z_0-9]+\(.*\) = (-|err)' "$tl" | sed -E 's/^hpv1-x86: ([a-z_0-9]+)\(.*\) = (.*)/\1 \2/' \
+                        | sort | uniq -c | sort -rn | head -15
+                    echo "-- $name: the last calls:"
+                    grep '^hpv1-x86: ' "$tl" | grep -v 'bad memory access\|^hpv1-x86: the Intel' | tail -40
+                fi
             fi
         done <<'KINDS'
 P1102w	NickName: "HP LaserJet Professional P1100w
