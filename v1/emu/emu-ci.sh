@@ -260,7 +260,7 @@ KINDS
     queue_test() {
         local port=9300 summary="" name r
         sudo cupsctl --debug-logging || true
-        for name in P1102w P1005 M1132 CLJ2600 CP1025 M125 LJ1010 PostScript Deskjet Inkjet4 Photosmart Designjet Fax; do
+        for name in P1102w P1005 CLJ2600 M125 PostScript Inkjet4 Designjet; do     # the ones Rosetta prints
             [ -f "$B/k-$name-emu.ppd" ] || continue
             cmp -s "$B/k-$name.ppd" "$B/k-$name-emu.ppd" && continue      # nothing of HP's to emulate
             local line="$name:"
@@ -268,7 +268,7 @@ KINDS
                 local pp=$B/k-$name.ppd; [ $r = emu ] && pp=$B/k-$name-emu.ppd
                 local q=hpv1q_${name}_$r cap=$B/q-$name-$r.cap
                 : > "$cap"
-                python3 -I tests/listen.py "$port" "$cap" 150 &
+                python3 -I tests/listen.py "$port" "$cap" 60 &
                 local lpid=$!
                 sleep 1
                 if ! sudo lpadmin -p "$q" -E -v "socket://127.0.0.1:$port" -P "$pp" 2> "$B/lpadmin.err"; then
@@ -277,7 +277,11 @@ KINDS
                 sudo cupsenable "$q"
                 local t0=$SECONDS i
                 lp -d "$q" -t "hpv1 $name" -o page-ranges=1 tests/testpage.pdf > /dev/null
-                for i in $(seq 1 240); do [ -z "$(lpstat -o "$q" 2>/dev/null)" ] && break; sleep 0.5; done
+                for i in $(seq 1 90); do
+                    [ -z "$(lpstat -o "$q" 2>/dev/null)" ] && break
+                    lpstat -p "$q" 2>/dev/null | grep -q 'disabled' && break      # a filter failed and stopped the queue
+                    sleep 0.5
+                done
                 local left=$(lpstat -o "$q" 2>/dev/null | wc -l | tr -d ' ')
                 [ "$left" = 0 ] || cancel -a "$q" 2>/dev/null
                 sleep 2; kill $lpid 2>/dev/null; wait $lpid 2>/dev/null
