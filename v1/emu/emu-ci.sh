@@ -125,6 +125,19 @@ if [ -n "${HP_DMG:-}" ]; then
     }
     page_test p1102w "$P1100"
 
+    # Where an emulated page spends its time on the Mac's side: sample(1) a few seconds in.
+    (
+        export PPD=$B/p1102w.ppd DEVICE_URI=file:///dev/null CONTENT_TYPE=application/vnd.cups-raster \
+            FINAL_CONTENT_TYPE=printer/hp PRINTER=test
+        limit 300 "$B/hpv1-x86" "$P1100" 1 test test 1 media=Letter "$B/p1102w.ras" > /dev/null 2>&1 < /dev/null &
+        pid=$!
+        sleep 6
+        sample "$pid" 8 -file "$B/p1102w-sample.txt" > /dev/null 2>&1
+        wait "$pid"
+    )
+    echo "-- sample, top of stack:"
+    sed -n '/Sort by top of stack/,/Binary Images/p' "$B/p1102w-sample.txt" | head -45
+
     # The same through CUPS's own filter chain (cupsfilter), the way a print job runs: HP's printer
     # file as is (macOS runs the Intel filter with Rosetta), then with the filter line pointing to a
     # script that runs it in hpv1-x86.
