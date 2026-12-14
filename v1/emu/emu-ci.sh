@@ -141,7 +141,7 @@ if [ -n "${HP_DMG:-}" ]; then
         for w in rosetta emu; do
             local ppd=$B/$n.ppd; [ $w = emu ] && ppd=$B/$n-emu.ppd
             t0=$SECONDS
-            limit 700 cupsfilter -p "$ppd" -o media=Letter -o page-ranges=1 tests/testpage.pdf \
+            limit 700 cupsfilter -p "$ppd" -m printer/foo -o media=Letter -o page-ranges=1 tests/testpage.pdf \
                 > "$B/$n-cups-$w.prn" 2> "$B/$n-cups-$w.log" < /dev/null
             echo "cupsfilter $n $w: exit $? in $((SECONDS - t0)) s, $(wc -c < "$B/$n-cups-$w.prn") bytes"
             grep -v "^DEBUG2\|^DEBUG: \(width\|height\|bytes\|pageNumber\|dm\|CUPS\|tray\|halftone\|number\|planes\|horizontal\|vertical\|working\|destination\)" \
