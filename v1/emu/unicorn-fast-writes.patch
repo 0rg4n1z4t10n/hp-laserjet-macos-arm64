@@ -1,0 +1,51 @@
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+index 3d0bebd..3112eb3 100644
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -1210,7 +1210,7 @@ static void notdirty_write(CPUState *cpu, vaddr mem_vaddr, unsigned size,
+     // , then never clean the tlb
+     if (!(!mr || (tlbe->addr_write != -1 && mr->priority < cpu->uc->snapshot_level)) &&
+             !(tlbe->addr_code != -1) &&
+-            !uc_mem_hook_installed(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK))) {
++            !uc_mem_access_hook_installed(cpu->uc, tlbe->paddr | (mem_vaddr & ~TARGET_PAGE_MASK))) {
+         tlb_set_dirty(cpu, mem_vaddr);
+     }
+ }
+diff --git a/qemu/accel/tcg/translate-all.c b/qemu/accel/tcg/translate-all.c
+index 71b6b2b..2e120fa 100644
+--- a/qemu/accel/tcg/translate-all.c
++++ b/qemu/accel/tcg/translate-all.c
+@@ -1839,7 +1839,7 @@ TranslationBlock *tb_gen_code(CPUState *cpu,
+     }
+ 
+     /* Undoes tlb_set_dirty in notdirty_write. */
+-    if (!uc_mem_hook_installed(cpu->uc, tb->pc)) {
++    if (!uc_mem_access_hook_installed(cpu->uc, tb->pc)) {
+         tlb_reset_dirty_by_vaddr(cpu, pc & TARGET_PAGE_MASK,
+                                 (pc & ~TARGET_PAGE_MASK) + tb->size);
+     }
+diff --git a/qemu/include/exec/exec-all.h b/qemu/include/exec/exec-all.h
+index 68c6567..49ffc67 100644
+--- a/qemu/include/exec/exec-all.h
++++ b/qemu/include/exec/exec-all.h
+@@ -477,6 +477,20 @@ address_space_translate_for_iotlb(CPUState *cpu, int asidx, hwaddr addr,
+ hwaddr memory_region_section_get_iotlb(CPUState *cpu,
+                                        MemoryRegionSection *section);
+ 
++/* hpv1-x86: hooks that must see every read or write.  Fault hooks (unmapped,
++   protection) are checked before a store reaches the dirty-page logic, so they
++   need not keep every page on the slow path. */
++static inline bool uc_mem_access_hook_installed(struct uc_struct *uc, hwaddr paddr)
++{
++    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_READ, paddr))
++        return true;
++    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_READ_AFTER, paddr))
++        return true;
++    if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_WRITE, paddr))
++        return true;
++    return false;
++}
++
+ static inline bool uc_mem_hook_installed(struct uc_struct *uc, hwaddr paddr)
+ {
+     if (HOOK_EXISTS_BOUNDED(uc, UC_HOOK_MEM_FETCH_UNMAPPED, paddr))

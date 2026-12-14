@@ -33,7 +33,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/v1-emu/unicorn
-          key: unicorn-2.1.4-x86-${{ matrix.os }}
+          key: unicorn-2.1.4-fastwrites-x86-${{ matrix.os }}
       - name: Download HP's package from Apple
         run: |
           url=$(sed -n 's/^DMG_URL="\(.*\)"$/\1/p' scripts/hpjbig-get-firmware)
@@ -72,7 +72,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/v1-emu/unicorn
-          key: unicorn-2.1.4-x86-${{ matrix.os }}
+          key: unicorn-2.1.4-fastwrites-x86-${{ matrix.os }}
       - name: What an emulator can use on this Mac
         run: |
           mkdir -p build/v1-emu
