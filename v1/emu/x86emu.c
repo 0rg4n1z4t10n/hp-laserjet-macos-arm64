@@ -61,17 +61,17 @@ extern char **environ;
 static int trace;
 /* HPV1_X86_STATS=1: where the time went, printed at the end */
 static int stats;
-static struct { uint64_t t0, emu_ns, host_ns, gilwait_ns, starts, syscalls, forgets, forget_pages, faultmaps, preempts; } st;
+static struct { uint64_t t0, emu_ns, host_ns, gilwait_ns, forget_ns, starts, syscalls, forgets, forget_pages, faultmaps, preempts; } st;
 static uint64_t stat_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static void print_stats(void)
 {
     if (!stats) return;
     uint64_t total = stat_ns() - st.t0;
     fprintf(stderr, "hpv1-x86 stats: %.2f s in all; Intel code %.2f s (%llu runs), system calls %.2f s (%llu), "
-            "waiting for the lock %.2f s, %llu forgets (%llu pages), %llu maps on fault, %llu switches\n",
+            "waiting for the lock %.2f s, %llu forgets (%llu pages, %.2f s), %llu maps on fault, %llu switches\n",
             total / 1e9, st.emu_ns / 1e9, (unsigned long long)st.starts, st.host_ns / 1e9,
             (unsigned long long)st.syscalls, st.gilwait_ns / 1e9, (unsigned long long)st.forgets,
-            (unsigned long long)st.forget_pages, (unsigned long long)st.faultmaps, (unsigned long long)st.preempts);
+            (unsigned long long)st.forget_pages, st.forget_ns / 1e9, (unsigned long long)st.faultmaps, (unsigned long long)st.preempts);
 }
 
 static void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
@@ -319,6 +319,7 @@ static void uc_forget_now(uint64_t start, uint64_t end)
 {
     start = DOWN(start, GPAGE);
     end = UP(end, GPAGE);
+    uint64_t f0 = stats ? stat_ns() : 0;
     if (stats) { st.forgets++; st.forget_pages += (end - start) / GPAGE; }
     uc_mem_region *regs;
     uint32_t n;
@@ -333,6 +334,7 @@ static void uc_forget_now(uint64_t start, uint64_t end)
         uc_free(regs);
     }
     uc_ctl_remove_cache(uc, start, end);
+    if (stats) st.forget_ns += stat_ns() - f0;
 }
 
 /*
@@ -365,11 +367,11 @@ static bool map_on_fault(uint64_t addr, int access)
         }
         uc_free(regs);
     }
-    if (end - start > (1ULL << 30)) {   /* keep regions modest */
-        uint64_t s = DOWN(addr, 1ULL << 29);
-        if (s > start) start = s;
-        if (start + (1ULL << 30) < end) end = start + (1ULL << 30);
-    }
+    /* Keep regions small: to forget part of a region Unicorn unmaps and remaps all of it,
+       flushing it page by page, so a 1 GB region made every small forget cost seconds. */
+#define FAULT_CHUNK (2ULL << 20)
+    if (start < DOWN(addr, FAULT_CHUNK)) start = DOWN(addr, FAULT_CHUNK);
+    if (end > DOWN(addr, FAULT_CHUNK) + FAULT_CHUNK) end = DOWN(addr, FAULT_CHUNK) + FAULT_CHUNK;
     uint32_t up = UC_PROT_READ | UC_PROT_EXEC | ((p & VM_PROT_WRITE) ? UC_PROT_WRITE : 0);
     uc_err err = uc_mem_map_ptr(uc, start, end - start, up, (void *)start);
     if (stats) st.faultmaps++;
