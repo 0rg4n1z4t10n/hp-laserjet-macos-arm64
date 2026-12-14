@@ -5,6 +5,7 @@ name: v1
 on:
   push:
     branches: [v1]
+    paths: [v1/probe/**, .github/workflows/v1.yml]
   workflow_dispatch:
 
 permissions:

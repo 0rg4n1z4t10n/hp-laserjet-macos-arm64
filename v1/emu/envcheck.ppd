@@ -1,0 +1,39 @@
+*PPD-Adobe: "4.3"
+*% Test queue for v1/emu/envcheck.c: cupsd runs hpv1-envcheck as the only
+*% filter, and its report goes to the printer.  CI only.
+*FormatVersion: "4.3"
+*FileVersion: "1.0"
+*LanguageVersion: English
+*LanguageEncoding: ISOLatin1
+*PCFileName: "HPV1ENV.PPD"
+*Manufacturer: "Test"
+*Product: "(hpv1 envcheck)"
+*ModelName: "hpv1 envcheck"
+*ShortNickName: "hpv1 envcheck"
+*NickName: "hpv1 envcheck"
+*PSVersion: "(3010.000) 0"
+*LanguageLevel: "3"
+*ColorDevice: False
+*DefaultColorSpace: Gray
+*FileSystem: False
+*Throughput: "1"
+*LandscapeOrientation: Plus90
+*TTRasterizer: Type42
+*cupsVersion: 2.2
+*cupsFilter2: "application/pdf application/vnd.cups-raw 0 hpv1-envcheck"
+*OpenUI *PageSize/Media Size: PickOne
+*OrderDependency: 10 AnySetup *PageSize
+*DefaultPageSize: Letter
+*PageSize Letter/US Letter: "<</PageSize[612 792]/ImagingBBox null>>setpagedevice"
+*CloseUI: *PageSize
+*OpenUI *PageRegion/Media Size: PickOne
+*OrderDependency: 10 AnySetup *PageRegion
+*DefaultPageRegion: Letter
+*PageRegion Letter/US Letter: "<</PageSize[612 792]/ImagingBBox null>>setpagedevice"
+*CloseUI: *PageRegion
+*DefaultImageableArea: Letter
+*ImageableArea Letter/US Letter: "18 18 594 774"
+*DefaultPaperDimension: Letter
+*PaperDimension Letter/US Letter: "612 792"
+*DefaultFont: Courier
+*Font Courier: Standard "(002.004S)" Standard ROM

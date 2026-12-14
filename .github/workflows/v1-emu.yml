@@ -1,0 +1,42 @@
+name: v1-emu
+
+# The x86_64 emulator for v1 (runs HP's Intel code without Rosetta).
+# Only for the v1 branch; master (v0) keeps its own CI.
+on:
+  push:
+    branches: [v1]
+    paths: [v1/emu/**, .github/workflows/v1-emu.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  envcheck:
+    # Never run on a private copy (Actions minutes there are billed).
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    name: envcheck (${{ matrix.os }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Unicorn
+        uses: actions/cache@v4
+        with:
+          path: build/v1-emu/unicorn
+          key: unicorn-2.1.4-x86-${{ matrix.os }}
+      - name: What an emulator can use on this Mac
+        run: |
+          mkdir -p build/v1-emu
+          ./v1/emu/envcheck-ci.sh 2>&1 | tee build/v1-emu/report.txt
+          { echo '### envcheck'; echo '```'; cat build/v1-emu/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v1-emu-${{ matrix.os }}
+          path: build/v1-emu/*.txt
