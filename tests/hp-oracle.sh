@@ -90,6 +90,9 @@ for c in ${ORACLE_CASES:-letter a4 testpage}; do
     letter) echo "letter $WORK/oracle-letter.pdf Letter" ;;
     a4) echo "a4 $WORK/oracle-a4.pdf A4" ;;
     testpage) echo "testpage $ROOT/tests/testpage.pdf Letter" ;;
+    # A page of flat grays, one patch per ink level (tests/make-probe-raster.py),
+    # to measure each driver's tone curve and halftone pattern.
+    probe) echo "probe $WORK/oracle-letter.pdf Letter" ;;
     esac >> "$WORK/cases.txt"
 done
 
@@ -151,6 +154,9 @@ run_model() {
         # seconds.  The other filter prints whole documents.
         pages=all
         case "$hp_flt" in *rasterToHPZJS*) pages=$(seq 1 "$(pdf_pages "$pdf")") ;; esac
+        if [ "$case" = probe ]; then
+            case "$hp_flt" in *rasterToHPZJS*) pages=1 ;; esac
+        fi
         for p in $pages; do
             name=$case; [ "$p" = all ] || name=$case-p$p
             d=$OUT/$model/$name; mkdir -p "$d"
@@ -159,6 +165,11 @@ run_model() {
             if ! cupsfilter -p "$hp_ppd" -m application/vnd.cups-raster -o "media=$media" -o "$range" "$pdf" \
                     < /dev/null > "$W/in.ras" 2> "$d/raster.log"; then
                 echo "$model $name: could not make a raster with HP's printer file"; continue
+            fi
+            if [ "$case" = probe ]; then
+                $PY tests/make-probe-raster.py "$W/in.ras" "$W/probe.ras" "$W/probe.json" >> "$d/raster.log" 2>&1 \
+                    || { echo "$model $name: could not make the probe page: $(tail -1 "$d/raster.log")"; continue; }
+                mv "$W/probe.ras" "$W/in.ras"
             fi
             if [ "$p" != all ]; then
                 # rasterToHPZJS never finishes the last page of a job when no
@@ -235,6 +246,16 @@ run_model() {
                 echo "$(wc -c < "$W/$who.out" | tr -d ' ') bytes, $wd" > "$d/$who.size"
             done
             $PY tests/oracle-compare.py "$d" "$W/dec" > "$d/compare.txt" 2>&1
+            if [ "$case" = probe ]; then
+                set --
+                for who in hp ours; do
+                    img=$(ls "$W/dec/$who"-01-*.p?m 2>/dev/null | head -1)
+                    vb=$(grep -m1 -E 'VIDEO_BPP' "$d/$who.decoded.txt" | sed 's/.*, \([0-9]*\) (0x.*/\1/')
+                    [ -n "$img" ] && set -- "$@" "$model-$who" "$img" "${vb:-2}"
+                done
+                [ $# -gt 0 ] && $PY tests/halftone-probe.py "$W/probe.json" "$@" > "$d/probe.txt" 2>&1
+                sed "s/^/    /" "$d/probe.txt" 2>/dev/null
+            fi
             echo "$model $name: $(head -1 "$d/compare.txt")"
             echo "    HP filter: $(tail -1 "$d/hp-filter.log"); HP stream $(cat "$d/hp.size"), ours $(cat "$d/ours.size")"
             sed 1d "$d/compare.txt" | sed 's/^/    /'
