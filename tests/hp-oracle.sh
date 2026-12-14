@@ -142,12 +142,13 @@ run_model() {
         echo "$model: HP filter $hp_flt is missing"; return
     fi
     sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" "$ours" > "$W/ours.ppd"
-    local case pdf media pages p name d t0 who magic wd range hp_pid last still sz
+    local case pdf media pages p name d t0 who magic wd range hp_pid last still sz limit
     while read -r case pdf media; do
         # HP's rasterToHPZJS (P1005, 1022 and the like) is slow (about a
-        # minute a page) and ends the job early if it gets a signal, so it
-        # gets one page per job and plenty of time.  The other filter prints
-        # whole documents.
+        # minute a page), then waits for a printer that isn't there, and
+        # ends the job cleanly on SIGALRM.  So it gets one page per job,
+        # stopped when the page is written or after HP_PAGE_TIMEOUT
+        # seconds.  The other filter prints whole documents.
         pages=all
         case "$hp_flt" in *rasterToHPZJS*) pages=$(seq 1 "$(pdf_pages "$pdf")") ;; esac
         for p in $pages; do
@@ -167,7 +168,8 @@ run_model() {
             # waiting for a printer, so it gets SIGALRM, which it handles by
             # ending the job cleanly (as a time limit does).
             t0=$(date +%s)
-            perl -e 'alarm shift; exec @ARGV' ${HP_TIMEOUT:-900} \
+            limit=${HP_TIMEOUT:-900}; [ "$p" = all ] || limit=${HP_PAGE_TIMEOUT:-240}
+            perl -e 'alarm shift; exec @ARGV' "$limit" \
             env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin PPD="$hp_ppd" DEVICE_URI=file:///dev/null \
                 CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
                 PRINTER=oracle TMPDIR="$W" LANG=en_US.UTF-8 \
@@ -192,6 +194,7 @@ run_model() {
             fi
             wait "$hp_pid"
             echo "exit $?, $(( $(date +%s) - t0 )) s" >> "$d/hp-filter.log"
+            echo "   $(date +%H:%M:%S) $model $name: HP $(tail -1 "$d/hp-filter.log"), $(wc -c < "$W/hp.out" | tr -d ' ') bytes" >&3
             if [ -n "${ORACLE_VERBOSE:-}" ]; then
                 echo "-- HP filter log ($model $name):"; head -8 "$d/hp-filter.log"; echo ...; tail -12 "$d/hp-filter.log"
                 echo "-- raster log:"; tail -5 "$d/raster.log"
@@ -225,6 +228,7 @@ run_model() {
 
 # ORACLE_JOBS models at a time (HP's slow filter mostly waits, so this is
 # much faster than one by one).
+exec 3>&2   # progress lines from the models, as they happen
 JOBS=${ORACLE_JOBS:-1}
 running=0
 for model in "${models[@]}"; do
