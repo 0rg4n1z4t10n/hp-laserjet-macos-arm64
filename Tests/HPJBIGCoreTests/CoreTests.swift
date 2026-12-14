@@ -119,10 +119,15 @@ final class StatusTests: XCTestCase {
         XCTAssertEqual(msgs.count, 1)
         XCTAssertEqual(msgs[0].code, 41101)
         XCTAssertEqual(msgs[0].display, "Load paper")
-        XCTAssertEqual(tr.handle(msgs[0]), ["STATE: +media-empty-error"])
+        // HP's driver called 411xx "manual feed" and set media-needed.
+        XCTAssertEqual(tr.handle(msgs[0]), ["INFO: Load paper in the printer (manual feed).", "STATE: +media-needed-error"])
         XCTAssertTrue(tr.stopped)
+        // Out of paper next: HP cleared the old reason and set the new one.
+        let out = split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=41002\r\n\u{0c}".utf8))
+        XCTAssertEqual(tr.handle(out[0]), ["INFO: The printer is out of paper.", "STATE: -media-needed-error", "STATE: +media-empty-error"])
+        XCTAssertEqual(tr.handle(out[0]), [])
         let ready = split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=10023\r\nDISPLAY=\"Printing\"\r\nONLINE=TRUE\r\n\u{0c}".utf8))
-        XCTAssertEqual(tr.handle(ready[0]), ["STATE: -media-empty-error"])
+        XCTAssertEqual(tr.handle(ready[0]), ["INFO: Ready", "STATE: -media-empty-error"])
         XCTAssertFalse(tr.stopped)
         let end = split.feed(Array("@PJL USTATUS JOB\r\nEND\r\nNAME=\"\"\r\nPAGES=1\r\n\u{0c}".utf8))
         XCTAssertEqual(tr.handle(end[0]), [])
@@ -134,11 +139,23 @@ final class StatusTests: XCTestCase {
         var tr = PJLStateTracker()
         var split = PJLReplySplitter()
         let m = split.feed(Array("garbage@PJL INFO STATUS\nCODE=42000\nONLINE=FALSE\n\u{0c}".utf8))
-        XCTAssertEqual(tr.handle(m[0]), ["STATE: +media-jam-error"])
+        XCTAssertEqual(tr.handle(m[0]), ["INFO: Paper jam where the paper goes in.", "STATE: +media-jam-error"])
         XCTAssertEqual(tr.clearAll(), ["STATE: -media-jam-error"])
         XCTAssertEqual(pjlCondition(10001), .ready)
-        XCTAssertEqual(pjlCondition(40021), .error("door-open"))
+        // HP's table, code by code.
+        XCTAssertEqual(pjlCondition(40021), .error("cover-open"))
+        XCTAssertEqual(pjlCondition(42005), .error("cover-open"))
+        XCTAssertEqual(pjlCondition(42003), .error("media-jam"))
+        XCTAssertEqual(pjlCondition(40600), .error("toner-empty"))
+        XCTAssertEqual(pjlCondition(40121), .error("media-needed"))
+        XCTAssertEqual(pjlCondition(41150), .error("media-needed"))
+        XCTAssertEqual(pjlCondition(41003), .error("media-empty"))
+        XCTAssertEqual(pjlCondition(50007), .error("connecting-to-device"))
         XCTAssertEqual(pjlCondition(10006), .warning("toner-low"))
+        for (_, c) in hpStatusTable where c != "PrinterReady" {
+            XCTAssertNotNil(hpStateReasons[c], c)
+            XCTAssertNotNil(hpConditionMessages[c], c)
+        }
     }
 
     func testSupplies() {

@@ -26,10 +26,13 @@ while read -r model proto ulx uly printer; do
     sudo lpadmin -p "$q" -E -v socket://127.0.0.1:9100 -P "$OUT/$model.ppd"
     sudo cupsenable "$q"
     lp -d "$q" -t "hpjbig test" tests/testpage.pdf
-    # wait for the job to leave the queue
-    for i in $(seq 1 180); do
+    # wait for the job to leave the queue, noting the alerts CUPS shows
+    # for the printer meanwhile (what Print Center shows)
+    : > "$OUT/$model.alerts"
+    for i in $(seq 1 360); do
         [ -z "$(lpstat -o "$q" 2>/dev/null)" ] && break
-        sleep 1
+        lpstat -l -p "$q" 2>/dev/null | grep -E "Alerts:|^\s+[A-Z]" >> "$OUT/$model.alerts" || true
+        sleep 0.5
     done
     sleep 3
     kill $lpid 2>/dev/null || true
@@ -49,15 +52,24 @@ while read -r model proto ulx uly printer; do
             python3 -I tests/check-page.py "${pages[$((i-1))]}" "$i" "$ulx" "$uly" || ok=0
         done
     fi
-    if [ "$printer" = paperout ]; then
-        # The fake printer said "load paper" until the job ended: the filter
-        # must have reported it to CUPS, then cleared it.
-        log=$(sudo grep -E "STATE: [+-]media-empty-error" /var/log/cups/error_log | tail -4 || true)
+    if [ "$printer" = states ]; then
+        # The fake printer reported out of paper, cover open, a jam and
+        # manual feed before it printed: each must reach CUPS as HP's
+        # driver reported it, and be cleared when the printer is ready.
+        sort -u "$OUT/$model.alerts" | sed 's/^/   seen: /'
+        log=$(sudo grep -E "STATE: [+-]|INFO: " /var/log/cups/error_log | grep -vE "firmware|Printer: " | tail -20 || true)
         echo "$log"
-        if grep -q "STATE: +media-empty-error" <<<"$log" && grep -q "STATE: -media-empty-error" <<<"$log"; then
-            echo "PASS: $model reported out of paper while the printer had none"
+        for r in media-empty-error cover-open-error media-jam-error media-needed-error; do
+            if grep -q "STATE: +$r" <<<"$log" && grep -q "$r" "$OUT/$model.alerts"; then
+                echo "PASS: $model showed $r"
+            else
+                echo "FAIL: $model did not show $r"; ok=0
+            fi
+        done
+        if grep -q "STATE: -media-needed-error" <<<"$log" && ! lpstat -l -p "$q" | grep -qE "Alerts:.*-error"; then
+            echo "PASS: $model cleared the alerts once the printer was ready"
         else
-            echo "FAIL: $model did not report out of paper"; ok=0
+            echo "FAIL: $model left an alert"; lpstat -l -p "$q"; ok=0
         fi
     fi
     if [ $ok = 1 ]; then
@@ -68,7 +80,7 @@ while read -r model proto ulx uly printer; do
     fi
     sudo lpadmin -x "$q"
 done <<'LIST'
-HP-LaserJet-Pro-P1102w zjs 192 96 paperout
+HP-LaserJet-Pro-P1102w zjs 192 96 states
 HP-LaserJet-P2035 zjs1 192 96
 HP-LaserJet-P1005 xqx 176 84
 LIST

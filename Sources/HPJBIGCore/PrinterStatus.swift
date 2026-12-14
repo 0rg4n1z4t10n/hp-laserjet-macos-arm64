@@ -83,14 +83,65 @@ public enum PJLCondition: Equatable {
     case other                      // something we don't map; shown as the printer's text
 }
 
+/// HP's own table, from the rastertozjs filter it shipped for the P1100,
+/// P1560, P1600, M1130 and M1210 families (read from HP's program in CI by
+/// scripts/hp-status-tables.py): the PJL status codes HP's driver
+/// reported, the condition it named, and the printer-state-reason it set
+/// (always as "-error").  For each of these codes HP's filter first cleared
+/// the printer's state reasons, then showed a message and set the reason.
+/// Codes not listed changed nothing.
+public let hpStatusTable: [(codes: ClosedRange<Int>, condition: String)] = [
+    (10001...10001, "PrinterReady"), (10003...10003, "PrinterReady"), (10023...10023, "PrinterReady"),
+    (40021...40021, "CoverOpen"),
+    (40120...40120, "ManualDuplex"), (40121...40121, "ManualDuplex"), (40131...40131, "ManualDuplex"),
+    (40600...40600, "TonerMissing"),
+    (41100...41199, "ManualFeed"),
+    (41002...41004, "OutOfPaper"),
+    (42000...42000, "InputJam"), (42001...42001, "OutputJam"), (42002...42002, "InputJam"),
+    (42003...42003, "OutputJam"), (42004...42004, "InputJam"), (42005...42005, "DoorOpen"),
+    (50003...50003, "EngineFuser"), (50005...50005, "EngineScanner"), (50007...50007, "EngineComm"),
+]
+
+/// HP's condition -> printer-state-reason, from the same filter.
+public let hpStateReasons: [String: String] = [
+    "CoverOpen": "cover-open", "DoorOpen": "cover-open",
+    "OutOfPaper": "media-empty", "ManualDuplex": "media-needed", "ManualFeed": "media-needed",
+    "TonerMissing": "toner-empty", "InputJam": "media-jam", "OutputJam": "media-jam",
+    "EngineFuser": "connecting-to-device", "EngineScanner": "connecting-to-device",
+    "EngineComm": "connecting-to-device",
+]
+
+/// What Print Center shows as the printer's message for each condition.
+public let hpConditionMessages: [String: String] = [
+    "CoverOpen": "The printer's cover is open.",
+    "DoorOpen": "Paper jam: the printer's door is open.",
+    "OutOfPaper": "The printer is out of paper.",
+    "ManualFeed": "Load paper in the printer (manual feed).",
+    "ManualDuplex": "Turn the printed pages over and put them back in the printer to print the other side.",
+    "TonerMissing": "The toner cartridge is missing or not seated.",
+    "InputJam": "Paper jam where the paper goes in.",
+    "OutputJam": "Paper jam where the paper comes out.",
+    "EngineFuser": "Printer error (fuser). Switch the printer off and on again.",
+    "EngineScanner": "Printer error (laser scanner). Switch the printer off and on again.",
+    "EngineComm": "Printer error (engine communication). Switch the printer off and on again.",
+]
+
+public func hpCondition(_ code: Int) -> String? {
+    hpStatusTable.first { $0.codes.contains(code) }?.condition
+}
+
 public func pjlCondition(_ code: Int) -> PJLCondition {
+    if let c = hpCondition(code) {
+        if let r = hpStateReasons[c] { return .error(r) }
+        return .ready
+    }
+    // Codes HP's table doesn't list, as HPLIP's base/status.py reads them.
+    // HP's driver ignored these; they only add to what it showed.
     switch code {
     case 10006, 10200, 10218, 40038: return .warning("toner-low")
-    case 10027: return .error("media-jam")
     case 10000..<11000: return .ready
     case 11000..<16000: return .ready       // background paper loading, tray and bin status
     case 30000..<31000: return .ready       // conditions the printer continues from by itself
-    case 40021: return .error("door-open")
     case 40000..<41000: return .other       // other operator intervention
     case 41000..<42000: return .error("media-empty")   // "load paper" (41xyy: tray x, media yy)
     case 42000..<43000, 44000..<45000: return .error("media-jam")
@@ -104,6 +155,7 @@ public struct PJLStateTracker {
     public private(set) var reasons: Set<String> = []     // full keywords, e.g. "media-empty-error"
     public private(set) var jobEnded = false
     public private(set) var stopped = false               // an error reason is set now
+    var lastCode = 0
     public init() {}
 
     /// The stderr lines (without newline) for one reply.
@@ -118,11 +170,18 @@ public struct PJLStateTracker {
         case let .warning(r):
             want = [r + "-warning"]
         case let .error(r):
-            want.insert(r + "-error")
+            // HP's filter cleared the old reasons before setting a new one.
+            want = hpCondition(code) != nil ? [r + "-error"] : want.union([r + "-error"])
         case .other:
             want = reasons
             if code >= 40000, !m.display.isEmpty { lines.append("INFO: Printer: \(m.display)") }
         }
+        if let c = hpCondition(code), let msg = hpConditionMessages[c], code != lastCode {
+            lines.append("INFO: " + msg)
+        } else if hpCondition(code) == "PrinterReady", code != lastCode, !reasons.isEmpty {
+            lines.append("INFO: Ready")
+        }
+        lastCode = code
         let gone = reasons.subtracting(want).sorted()
         let new = want.subtracting(reasons).sorted()
         if !gone.isEmpty { lines.append("STATE: -" + gone.joined(separator: ",")) }
