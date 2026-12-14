@@ -141,7 +141,7 @@ if [ -n "${HP_DMG:-}" ]; then
         for w in rosetta emu; do
             local ppd=$B/$n.ppd; [ $w = emu ] && ppd=$B/$n-emu.ppd
             t0=$SECONDS
-            limit 700 cupsfilter -p "$ppd" -m printer/foo -o media=Letter -o page-ranges=1 tests/testpage.pdf \
+            limit 700 cupsfilter -e -p "$ppd" -m printer/foo -o media=Letter -o page-ranges=1 tests/testpage.pdf \
                 > "$B/$n-cups-$w.prn" 2> "$B/$n-cups-$w.log" < /dev/null
             echo "cupsfilter $n $w: exit $? in $((SECONDS - t0)) s, $(wc -c < "$B/$n-cups-$w.prn") bytes"
             grep -v "^DEBUG2\|^DEBUG: \(width\|height\|bytes\|pageNumber\|dm\|CUPS\|tray\|halftone\|number\|planes\|horizontal\|vertical\|working\|destination\)" \
@@ -150,7 +150,10 @@ if [ -n "${HP_DMG:-}" ]; then
         local a b
         a=$(shasum -a 256 < "$B/$n-cups-rosetta.prn"); b=$(shasum -a 256 < "$B/$n-cups-emu.prn")
         echo "Rosetta $a"; echo "hpv1-x86 $b"
-        if [ "$a" = "$b" ] && [ "$(wc -c < "$B/$n-cups-rosetta.prn")" -gt 10000 ]; then echo "PASS: $n page through CUPS same as Rosetta"
+        local ran=yes
+        grep -q "$(basename "$f")" "$B/$n-cups-rosetta.log" || { echo "HP's filter did not run under Rosetta"; ran=no; }
+        grep -q "$n-filter" "$B/$n-cups-emu.log" || { echo "HP's filter did not run in hpv1-x86"; ran=no; }
+        if [ $ran = yes ] && [ "$a" = "$b" ] && [ "$(wc -c < "$B/$n-cups-rosetta.prn")" -gt 10000 ]; then echo "PASS: $n page through CUPS same as Rosetta"
         else echo "FAIL: $n page through CUPS"; FAILS=$((FAILS+1)); cmp "$B/$n-cups-rosetta.prn" "$B/$n-cups-emu.prn" | head -3; fi
     }
     cups_test p1005 "$ZJS"
