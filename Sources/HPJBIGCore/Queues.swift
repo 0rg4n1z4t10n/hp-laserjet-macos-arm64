@@ -19,10 +19,7 @@ public struct PrinterQueue: Identifiable, Hashable {
         if model.contains("M1217nfw") || model.contains("M1218nf") { return true }
         return model.range(of: #"P1[0-9]{3}w\b"#, options: .regularExpression) != nil
     }
-}
 
-
-extension PrinterQueue {
     public init(name: String, info: String, model: String, uri: String) {
         self.name = name; self.info = info; self.model = model; self.uri = uri
     }
