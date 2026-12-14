@@ -465,8 +465,8 @@ static void *read_x86_slice(const char *path, size_t *len)
 
 /* Our own binary sits at 0x180000000, so the 2 GB below it is the first free space the kernel
    hands out: a file mapping or Unicorn's code buffer would land exactly where older Intel
-   programs must load.  Hold that range from the start and give it back just before the Intel
-   program goes there. */
+   programs must load.  Hold that range from the start; the Intel program is mapped over its
+   part of it in one step, and the rest stays held. */
 static mach_vm_address_t resv_lo, resv_hi;
 static bool held_from_start;
 
