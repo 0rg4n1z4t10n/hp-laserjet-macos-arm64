@@ -1,6 +1,7 @@
 // HP's "LEDM" settings interface: HTTP with XML bodies, used to set up the
 // Wi-Fi of the LaserJet Pro P1100w series and similar printers.  The
-// requests and XML follow HPLIP's base/LedmWifi.py (GPL-2).  This is the
+// requests and XML follow HPLIP's base/LedmWifi.py
+// (copyright HP Development Company, L.P.; GPL-2.0-or-later).  This is the
 // part of src/hpjbig-wifi.c that does not touch the system; the transports
 // (TCP and USB) are in the hpjbig-wifi program.
 

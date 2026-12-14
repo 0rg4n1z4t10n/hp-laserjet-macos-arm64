@@ -163,14 +163,10 @@ jobs:
           - set: every-model
             models: ""
             jobs: 4
-          # Tone curve and halftone pattern of each HP filter family, from a
-          # page of flat grays (tests/halftone-probe.py).
+          # Tone curve and halftone pattern of HP's filter for every model,
+          # from a page of flat grays (tests/halftone-probe.py).
           - set: halftone
-            models: >-
-              HP-LaserJet-Pro-P1102w HP-LaserJet-P1005 HP-LaserJet-1022
-              HP-LaserJet-M1319f HP-LaserJet-P2035 HP-LaserJet-P1505
-              HP-LaserJet-P2014 HP-LaserJet-M1005 HP-LaserJet-M1120
-              HP-LaserJet-Pro-M1132 HP-LaserJet-Pro-P1606dn
+            models: ""
             jobs: 4
             cases: probe
     name: hp-oracle (${{ matrix.set }})

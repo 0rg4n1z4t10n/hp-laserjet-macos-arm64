@@ -224,12 +224,55 @@ CI runs on GitHub's macOS runners. Each run:
 Real paper still needs a real printer; reports from P1102w, P1102, P1005 and
 P1006 owners are welcome.
 
+## Credits
+
+This driver stands on the work of these projects. Everything taken from
+them stays under their licences, and this project is GPL so it can include
+it.
+
+- **foo2zjs and foo2xqx** by Rick Richardson and contributors,
+  https://github.com/OpenPrinting/foo2zjs (originally
+  http://foo2zjs.rkkda.com/), GNU GPL version 2 or later. foo2zjs is how
+  these printers have worked on Linux for years, and it is the reference
+  for their printer languages. From it come:
+  - the ZjStream (`-z1` and `-z2`) and XQX stream layouts, the PJL job
+    header, the paper codes and the page clipping, in `src/rastertohpjbig.c`
+    and their Swift port in `Sources/HPJBIGCore/Stream.swift`,
+    `Sources/HPJBIGCore/Page.swift` and `Sources/rastertohpjbig/`;
+  - `arm2hpdl`, which adds HP's download header to bare firmware images:
+    the original in `third_party/foo2zjs-tools/arm2hpdl.c` and its Swift
+    port in `Sources/arm2hpdl/` and `Sources/HPJBIGCore/Firmware.swift`;
+  - the test decoders `zjsdecode` and `xqxdecode` in
+    `third_party/foo2zjs-tools/` (with two small local changes, listed in
+    that folder's README);
+  - the golden tests, which check our output byte for byte against foo2zjs
+    and foo2xqx built from that repository.
+- **JBIG-KIT** by Markus Kuhn, https://www.cl.cam.ac.uk/~mgk25/jbigkit/,
+  GNU GPL version 2 or later. Every page these printers get is
+  JBIG-compressed with it. `third_party/jbigkit/` holds the unchanged C
+  sources (from the copy in foo2zjs), used by the C version and the
+  decoders; `Sources/HPJBIGCore/JBIG.swift` is a Swift port of the parts of
+  JBIG-KIT's encoder these printers use, and gives the same bytes.
+- **HPLIP**, HP's Linux Imaging and Printing project, (c) HP Development
+  Company, L.P., https://developers.hp.com/hp-linux-imaging-and-printing.
+  The Wi-Fi setup (`src/hpjbig-wifi.c`, and its Swift port in
+  `Sources/hpjbig-wifi/` and `Sources/HPJBIGCore/LEDM.swift`) follows the
+  requests, XML and retries of HPLIP's `base/LedmWifi.py` (by Shunmugaraj
+  K., GNU GPL version 2 or later), and the USB interfaces it tries are the
+  ones HPLIP's `hpmud` uses. HPLIP's model list (`models.dat`) told us which
+  printers have Wi-Fi and which need firmware sent to them.
+- **CUPS** (Apple and OpenPrinting, Apache License 2.0) is the printing
+  system macOS uses; the filter is a CUPS filter and uses macOS's own
+  libcups. Nothing from CUPS is copied here.
+- **HP's original macOS drivers** (Apple's "HP Printer Drivers" 5.1.1) are
+  only used by the tests, as a reference to compare against, and as the
+  source of the firmware that `hpjbig-get-firmware` downloads from Apple
+  on your Mac. None of HP's files are in this repository or the installer.
+
 ## Licence
 
-GPL version 2 or later (see `LICENSE`). The Swift JBIG encoder is a port of
-JBIG-KIT by Markus Kuhn (GPL), which is also in `third_party/jbigkit`;
-`third_party/foo2zjs-tools` holds GPL test decoders and the firmware header
-tool from foo2zjs by Rick Richardson, which the Swift tools follow. HP's
-firmware is not included and is not covered by this licence.
+GPL version 2 or later (see `LICENSE`), as the projects it derives from
+(see Credits). HP's firmware is not included and is not covered by this
+licence.
 
 This project is not made or supported by HP or Apple.

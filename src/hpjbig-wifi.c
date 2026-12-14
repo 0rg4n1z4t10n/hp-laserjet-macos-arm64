@@ -8,7 +8,8 @@
  * Over the network it is the printer's own web server.  Over USB the same
  * HTTP requests travel on a vendor-specific bulk interface (class 0xff,
  * subclass/protocol 0xcc/0x00, 0x04/0x01 or 0x01/0x01 depending on the
- * model).  The requests and XML follow HPLIP's base/LedmWifi.py (GPL-2).
+ * model).  The requests and XML follow HPLIP's base/LedmWifi.py
+ * (copyright HP Development Company, L.P.; GPL-2.0-or-later).
  *
  *   hpjbig-wifi list                      printers on USB and their interfaces
  *   hpjbig-wifi status                    Wi-Fi adapter, network and address
