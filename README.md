@@ -1,5 +1,7 @@
 # HP LaserJet P1102w and P1005 driver for Apple Silicon Macs
 
+(and the other host-based mono LaserJets that Apple's old HP package covered)
+
 A native driver (`hpjbig`) for HP's small host-based laser printers, built as
 a universal binary (arm64 and x86_64) for current macOS, including macOS 26.
 
@@ -11,13 +13,51 @@ no HP software is needed.
 
 | Printer | Language | Notes |
 | --- | --- | --- |
-| HP LaserJet Pro P1102w, P1102 | ZjStream | USB or Wi-Fi (as an "HP Jetdirect – Socket" printer) |
-| HP LaserJet P1005, P1006 | XQX | USB; needs HP's firmware each time it's switched on (see below) |
+| **HP LaserJet Pro P1102w**, P1102 | ZjStream | Tested by the author. USB or Wi-Fi (as an "HP Jetdirect – Socket" printer) |
+| **HP LaserJet P1005** | XQX | Tested by the author. USB; needs HP's firmware each time it's switched on (see below) |
+| LaserJet Pro P1104, P1106, P1107, P1108, P1109 and their "w" models | ZjStream | Same printer as the P1102 |
+| LaserJet Pro P1566, P1567, P1568, P1569, P1606dn, P1607dn, P1608dn, P1609dn | ZjStream | Prints one-sided only for now |
+| LaserJet 1022, 1022n, 1022nw, 1022 nxi, M1319f MFP, P2035, P2035n | ZjStream (older dialect, foo2zjs `-z1`) | Printing only; the M1319f's scanner and fax aren't covered |
+| LaserJet P1006, P1007, P1008, P1009, P1505 | XQX | Need HP's firmware each time they're switched on (see below) |
+| LaserJet P1505n | XQX | Keeps its firmware; HP's driver sent it none |
+| LaserJet M1005 MFP, M1120 MFP, M1120n MFP, P2014, P2014n | XQX | Printing only for the MFPs |
+| LaserJet Pro M1132, M1134, M1136, M1137, M1138, M1139 MFP | XQX | Printing only |
+| LaserJet Pro M1212nf, M1213nf, M1214nfh, M1216nfh, M1217nfw, M1218nf, M1218nfs, M1218nfg, M1219nf, M1219nfs, M1219nfg MFP | XQX | Printing only |
 
-Both families use the same JBIG-compressed bitmaps at 1200x600 dpi, so one
-filter handles both. The printer language code follows
+All of these use the same JBIG-compressed bitmaps at 1200x600 dpi, so one
+filter handles them all. The printer language code follows
 [foo2zjs](https://github.com/OpenPrinting/foo2zjs), and the tests check that
-our output is byte-for-byte what foo2zjs and foo2xqx produce.
+our output is byte-for-byte what foo2zjs (`-z1` and `-z2`) and foo2xqx
+produce. Only the P1102w and P1005 have been tried on real printers; the
+others send exactly what foo2zjs sends to them, which is how they're
+supported on Linux, but nobody has printed on them with this driver yet.
+If you have one, a report in the issues helps.
+
+### What Apple's old HP package had, and what this covers
+
+Apple's last "HP Printer Drivers" package (5.1.1) has 654 printer
+descriptions and every program in it is Intel-only. This project covers
+the host-based monochrome LaserJets above, plus the Wi-Fi setup that HP's
+utility did for the P1100w series. The rest is left out:
+
+- **PostScript and PCL LaserJets** (155 models through HP's PostScript
+  filter, 20 plain PostScript models): they understand PostScript or PCL
+  themselves, so macOS's built-in "Generic PostScript Printer" driver or
+  AirPrint works without HP's software.
+- **Inkjets, Photosmarts, Officejets and Deskjets** (about 300 models):
+  most work over AirPrint on current macOS; the rest need HP's own inkjet
+  rendering, which is a separate, much larger project (HPLIP's `hpcups`).
+- **Colour LaserJets** (Color LaserJet 2600, LaserJet Pro CP1020 series):
+  a different, four-colour version of these languages. Possible later, but
+  not something to ship untested.
+- **LaserJet 1010, 1012, 1015, 1150, 1160, Color LaserJet 3500/3550/3600**:
+  these used HP's "Laserjet" filter for other languages; the 1010 family
+  and 1150/1160 accept PCL, which Gutenprint or a generic PCL driver covers.
+- **LaserJet Pro MFP M125–M128, Color M176/M177**: PCLm printers; their
+  network models do AirPrint.
+- **Scanners, fax, Designjet plotters, HP Utility's supply and status
+  panes**: not drivers for printing; macOS's Image Capture handles many HP
+  scanners over the network, and the printers' own web pages show status.
 
 ## Install
 
@@ -44,7 +84,7 @@ our output is byte-for-byte what foo2zjs and foo2xqx produce.
    add it again this way.
 4. Print a test page.
 
-### P1005 and P1006 firmware
+### Firmware for the P1005, P1006, P1007, P1008, P1009 and P1505
 
 These printers forget their firmware when switched off, and the computer has
 to send it each time they're switched on. The firmware belongs to HP and
@@ -67,9 +107,10 @@ If you already have the firmware or Apple's package, use it instead of a
 download: `sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware --from FILE`
 (a `.dmg`, `.pkg`, `.dl` or `.img`).
 
-### P1102w Wi-Fi setup
+### Wi-Fi setup (P1102w and the other P1100w models)
 
-`hpjbig-wifi` sets up the P1102w's Wi-Fi from the Mac over the USB cable,
+`hpjbig-wifi` sets up the P1102w's Wi-Fi (and that of the P1104w, P1106w,
+P1107w, P1108w, P1109w, M1217nfw and M1218nfs, which HP set up the same way) from the Mac over the USB cable,
 like HP's old setup tools did. Connect the printer with USB, then in
 Terminal:
 

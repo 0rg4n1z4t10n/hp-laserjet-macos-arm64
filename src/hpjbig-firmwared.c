@@ -1,5 +1,5 @@
 /*
- * hpjbig-firmwared - send firmware to HP LaserJet P1005/P1006/P1007/P1008/P1505
+ * hpjbig-firmwared - send firmware to HP LaserJet P1005/P1006/P1007/P1008/P1009/P1505
  *
  * These printers keep no firmware of their own: it has to be sent every
  * time they are switched on.  launchd starts this program when one of them
@@ -55,7 +55,9 @@ static const struct {
     { "P1006", "sihpP1006.dl" },
     { "P1007", "sihpP1005.dl" },
     { "P1008", "sihpP1006.dl" },
-    { "P1505", "sihpP1505.dl" },   /* also matches P1505n */
+    { "P1009", "sihpP1006.dl" },   /* as HP's own driver did */
+    { "P1505n", NULL },            /* no firmware download (HP, HPLIP) */
+    { "P1505", "sihpP1505.dl" },
 };
 #define NMODELS (sizeof(Models) / sizeof(Models[0]))
 

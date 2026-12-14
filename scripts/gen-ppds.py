@@ -11,16 +11,66 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "ppd")
 FILTER = "/Library/Printers/hpjbig/filter/rastertohpjbig"
 
+# One PPD per printer, so macOS can match each printer's USB device ID.
+# Every model here was supported by Apple's last "HP Printer Drivers"
+# package (v5.1.1) for macOS; the protocol for each follows foo2zjs/foo2xqx.
+#   zjs   foo2zjs -z2 (LaserJet Pro P1100, P1560, P1600 series)
+#   zjs1  foo2zjs -z1 (LaserJet 1022, M1319f, P2035)
+#   xqx   foo2xqx     (LaserJet P1005..P1009, P1505, M1005, M1120, P2014,
+#                      Pro M1130 and M1210 MFP series)
+# Firmware: as HP's package did for the P1005..P1009 and P1505 (the PPDs'
+# HPFirmwareFile).  HP also named hp1020.acl for the 1022, which foo2zjs
+# and HPLIP never send; the 1022 keeps its firmware in ROM.
+
+def M(stem, model, proto, firmware=None, mdls=None, cmd="ACL"):
+    return (stem, model, mdls or [model], cmd, proto, firmware)
+
 MODELS = [
-    # file stem, model name, 1284 MDL, CMD, protocol, firmware
-    ("HP-LaserJet-Pro-P1102w", "HP LaserJet Professional P1102w",
-     "HP LaserJet Professional P1102w", "ZJS,PJL,ACL,HTTP", "zjs", None),
-    ("HP-LaserJet-Pro-P1102", "HP LaserJet Professional P1102",
-     "HP LaserJet Professional P1102", "ZJS,PJL,ACL", "zjs", None),
-    ("HP-LaserJet-P1005", "HP LaserJet P1005",
-     "HP LaserJet P1005", "ACL", "xqx", "sihpP1005.dl"),
-    ("HP-LaserJet-P1006", "HP LaserJet P1006",
-     "HP LaserJet P1006", "ACL", "xqx", "sihpP1006.dl"),
+    # LaserJet Pro P1100 series (P1102w: Pedro's printer)
+    M("HP-LaserJet-Pro-P1102w", "HP LaserJet Professional P1102w", "zjs",
+      mdls=["HP LaserJet Professional P 1102w", "HP LaserJet Professional P1102w"],
+      cmd="ZJS,PJL,ACL,HTTP"),
+    M("HP-LaserJet-Pro-P1102", "HP LaserJet Professional P1102", "zjs", cmd="ZJS,PJL,ACL"),
+] + [
+    M("HP-LaserJet-Pro-P%s" % n, "HP LaserJet Professional P%s" % n, "zjs",
+      cmd="ZJS,PJL,ACL,HTTP" if n.endswith("w") else "ZJS,PJL,ACL")
+    for n in ["1104", "1104w", "1106", "1106w", "1107", "1107w",
+              "1108", "1108w", "1109", "1109w"]
+] + [
+    M("HP-LaserJet-Pro-P%s" % n, "HP LaserJet Professional P%s" % n, "zjs")
+    for n in ["1566", "1567", "1568", "1569",
+              "1606dn", "1607dn", "1608dn", "1609dn"]
+] + [
+    # Older ZjStream
+    M("HP-LaserJet-1022", "HP LaserJet 1022", "zjs1",
+      mdls=["HP LaserJet 1022", "HP LaserJet 1022 nxi"]),
+    M("HP-LaserJet-1022n", "HP LaserJet 1022n", "zjs1"),
+    M("HP-LaserJet-1022nw", "HP LaserJet 1022nw", "zjs1"),
+    M("HP-LaserJet-M1319f", "HP LaserJet M1319f MFP", "zjs1",
+      mdls=["HP LaserJet M1319f MFP", "HP LaserJet M1319"]),
+    M("HP-LaserJet-P2035", "HP LaserJet P2035", "zjs1"),
+    M("HP-LaserJet-P2035n", "HP LaserJet P2035n", "zjs1"),
+    # XQX (P1005: Pedro's printer)
+    M("HP-LaserJet-P1005", "HP LaserJet P1005", "xqx", "sihpP1005.dl"),
+    M("HP-LaserJet-P1006", "HP LaserJet P1006", "xqx", "sihpP1006.dl"),
+    M("HP-LaserJet-P1007", "HP LaserJet P1007", "xqx", "sihpP1005.dl"),
+    M("HP-LaserJet-P1008", "HP LaserJet P1008", "xqx", "sihpP1006.dl"),
+    # HP's package used HP1006.acl for the P1009, and sent no firmware to
+    # the P1505n (only to the P1505).
+    M("HP-LaserJet-P1009", "HP LaserJet P1009", "xqx", "sihpP1006.dl"),
+    M("HP-LaserJet-P1505", "HP LaserJet P1505", "xqx", "sihpP1505.dl"),
+    M("HP-LaserJet-P1505n", "HP LaserJet P1505n", "xqx"),
+    M("HP-LaserJet-M1005", "HP LaserJet M1005 MFP", "xqx",
+      mdls=["HP LaserJet M1005", "HP LaserJet M1005 MFP"]),
+    M("HP-LaserJet-M1120", "HP LaserJet M1120 MFP", "xqx"),
+    M("HP-LaserJet-M1120n", "HP LaserJet M1120n MFP", "xqx"),
+    M("HP-LaserJet-P2014", "HP LaserJet P2014", "xqx"),
+    M("HP-LaserJet-P2014n", "HP LaserJet P2014n", "xqx"),
+] + [
+    M("HP-LaserJet-Pro-M%s" % n, "HP LaserJet Professional M%s MFP" % n, "xqx")
+    for n in ["1132", "1134", "1136", "1137", "1138", "1139",
+              "1212nf", "1213nf", "1214nfh", "1216nfh", "1217nfw",
+              "1218nf", "1218nfs", "1218nfg", "1219nf", "1219nfs", "1219nfg"]
 ]
 
 # name, label, width pt, height pt
@@ -50,7 +100,7 @@ MEDIA = [
 ]
 
 
-def ppd_text(stem, model, mdl, cmd, proto, firmware, version):
+def ppd_text(stem, model, mdls, cmd, proto, firmware, version):
     lines = []
     a = lines.append
     a('*PPD-Adobe: "4.3"')
@@ -62,12 +112,16 @@ def ppd_text(stem, model, mdl, cmd, proto, firmware, version):
     a('*LanguageEncoding: ISOLatin1')
     a('*PCFileName: "%s.PPD"' % stem.replace("-", "")[-8:].upper())
     a('*Manufacturer: "HP"')
-    a('*Product: "(%s)"' % model)
+    for m in dict.fromkeys([model] + mdls):
+        a('*Product: "(%s)"' % m)
     a('*ModelName: "%s"' % model)
-    a('*ShortNickName: "%s"' % model.replace("Professional", "Pro"))
+    short = model.replace("Professional", "Pro").replace(" MFP", "")
+    assert len(short) <= 31, short
+    a('*ShortNickName: "%s"' % short)
     a('*NickName: "%s, hpjbig %s"' % (model, version))
-    a('*1284DeviceID: "MFG:Hewlett-Packard;MDL:%s;CMD:%s;CLS:PRINTER;DES:%s;"'
-      % (mdl, cmd, mdl))
+    for mdl in mdls:
+        a('*1284DeviceID: "MFG:Hewlett-Packard;MDL:%s;CMD:%s;CLS:PRINTER;DES:%s;"'
+          % (mdl, cmd, mdl))
     a('*PSVersion: "(3010.000) 0"')
     a('*LanguageLevel: "3"')
     a('*ColorDevice: False')
@@ -77,7 +131,7 @@ def ppd_text(stem, model, mdl, cmd, proto, firmware, version):
     a('*LandscapeOrientation: Plus90')
     a('*TTRasterizer: Type42')
     a('*cupsVersion: 2.2')
-    a('*cupsModelNumber: %d' % (1 if proto == "zjs" else 2))
+    a('*cupsModelNumber: %d' % {"zjs": 1, "xqx": 2, "zjs1": 3}[proto])
     a('*cupsManualCopies: True')
     a('*cupsFilter: "application/vnd.cups-raster 0 %s"' % FILTER)
     a('*hpjbigProtocol: "%s"' % proto)
@@ -176,10 +230,12 @@ def main():
     version = sys.argv[1] if len(sys.argv) > 1 else "0.1.0"
     out = sys.argv[2] if len(sys.argv) > 2 else OUT
     os.makedirs(out, exist_ok=True)
-    for stem, model, mdl, cmd, proto, fw in MODELS:
+    stems = [m[0] for m in MODELS]
+    assert len(stems) == len(set(stems))
+    for stem, model, mdls, cmd, proto, fw in MODELS:
         path = os.path.join(out, stem + ".ppd")
         with open(path, "w", encoding="latin-1") as f:
-            f.write(ppd_text(stem, model, mdl, cmd, proto, fw, version))
+            f.write(ppd_text(stem, model, mdls, cmd, proto, fw, version))
         print(path)
 
 

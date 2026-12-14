@@ -38,7 +38,8 @@ while read -r model proto ulx uly; do
     size=$(wc -c < "$cap" | tr -d ' ')
     echo "== $model: printer received $size bytes"
     rm -f "$OUT/$model-dec"*
-    "$B/${proto}decode" -d "$OUT/$model-dec" < "$cap" > "$OUT/$model.decoded.txt" 2>&1 || true
+    dec=zjsdecode; [ "$proto" = xqx ] && dec=xqxdecode
+    "$B/$dec" -d "$OUT/$model-dec" < "$cap" > "$OUT/$model.decoded.txt" 2>&1 || true
     pages=( $(ls "$OUT/$model-dec"* 2>/dev/null | sort) )
     ok=1
     if [ "${#pages[@]}" -ne 2 ]; then
@@ -57,6 +58,7 @@ while read -r model proto ulx uly; do
     sudo lpadmin -x "$q"
 done <<'LIST'
 HP-LaserJet-Pro-P1102w zjs 192 96
+HP-LaserJet-P2035 zjs1 192 96
 HP-LaserJet-P1005 xqx 176 84
 LIST
 

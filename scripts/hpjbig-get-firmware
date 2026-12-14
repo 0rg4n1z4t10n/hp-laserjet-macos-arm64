@@ -1,6 +1,6 @@
 #!/bin/bash
 # hpjbig-get-firmware - install the firmware that the HP LaserJet P1005,
-# P1006, P1007, P1008, P1505 and P1505n need every time they are switched on.
+# P1006, P1007, P1008, P1009 and P1505 need every time they are switched on.
 #
 # The firmware belongs to HP and is not part of this driver.  By default
 # this script downloads Apple's last "HP Printer Drivers" package from
@@ -8,8 +8,8 @@
 # the firmware out of it.  Nothing else from the package is
 # installed.
 #
-# Files installed: sihpP1005.dl (P1005, P1007), sihpP1006.dl (P1006, P1008)
-# and sihpP1505.dl (P1505, P1505n), from HP1005.acl, HP1006.acl and
+# Files installed: sihpP1005.dl (P1005, P1007), sihpP1006.dl (P1006, P1008,
+# P1009) and sihpP1505.dl (P1505), from HP1005.acl, HP1006.acl and
 # HP1505.acl in Apple's package.
 #
 # Usage: sudo hpjbig-get-firmware [--from FILE] [--dest DIR] [--force] [--list]

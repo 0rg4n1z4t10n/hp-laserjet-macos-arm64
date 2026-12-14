@@ -1,7 +1,7 @@
 /*
  * hpjbig-wifi: set up the Wi-Fi of an HP LaserJet Pro P1102w (and the other
- * P110x "w" models) from a Mac, over the USB cable, the way HP's old setup
- * tools did.
+ * P110x "w" models, and the M1217nfw/M1218nfs MFPs) from a Mac, over the USB
+ * cable, the way HP's old setup tools did.
  *
  * These printers keep their settings behind HP's "LEDM" interface: plain
  * HTTP with XML bodies (GET /IoMgmt/Adapters, PUT .../Profiles/Active, ...).
@@ -330,7 +330,7 @@ static int open_usb(xport_t *x, int pid)
     int seen = walk_hp(pid, pick_first, &p, 0);
     if (!p.intf) {
         if (!seen) die("no HP printer found on USB.  Connect the printer with a USB cable and turn it on.");
-        die("the HP printer on USB has no settings interface; this tool works with the LaserJet Pro P1102w and other models HP set up over USB.  'hpjbig-wifi list' shows what it has.");
+        die("the HP printer on USB has no settings interface; this tool works with the LaserJet Pro P1100w series and other models HP set up over USB.  'hpjbig-wifi list' shows what it has.");
     }
     IOCFPlugInInterface **plug = NULL;
     SInt32 score;
@@ -696,7 +696,7 @@ static int cmd_scan(xport_t *x)
         printf("%-32s  %-8s  %-10s  %s\n", nets[i].ssid,
                nets[i].strength[0] ? nets[i].strength : "?", nets[i].enc[0] ? nets[i].enc : "?", nets[i].channel);
     if (!n) printf("(the printer sees no networks; is it near the router?)\n");
-    printf("The 2.4 GHz band only: the P1102w cannot see 5 GHz networks.\n");
+    printf("The 2.4 GHz band only: these printers cannot see 5 GHz networks.\n");
     return 0;
 }
 
@@ -798,7 +798,8 @@ static int cmd_join(xport_t *x, const char *ssid, const char *enc_opt, int pw_st
         if (usable_ip(st.ip) && !strcmp(st.ssid, ssid)) {
             printf("Joined.  IP address: %s\n", st.ip);
             printf("Add it in System Settings > Printers & Scanners > Add Printer > IP, address %s,\n"
-                   "protocol \"HP Jetdirect - Socket\", then choose \"HP LaserJet Professional P1102w, hpjbig\".\n", st.ip);
+                   "protocol \"HP Jetdirect - Socket\", then choose your model's \"..., hpjbig\" driver\n"
+                   "(for a P1102w: \"HP LaserJet Professional P1102w, hpjbig\").\n", st.ip);
             return 0;
         }
     }

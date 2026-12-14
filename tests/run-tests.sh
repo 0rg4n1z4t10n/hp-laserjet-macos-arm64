@@ -102,7 +102,8 @@ else
         fi
         grep "Page [0-9]*:" "$out.log" | sed 's/^/   /'
         rm -f "$OUT/$model-dec"*
-        "$B/${proto}decode" -d "$OUT/$model-dec" < "$out" > "$out.decoded.txt" 2>&1 || true
+        dec=zjsdecode; [ "$proto" = xqx ] && dec=xqxdecode
+        "$B/$dec" -d "$OUT/$model-dec" < "$out" > "$out.decoded.txt" 2>&1 || true
         pages=( $(ls "$OUT/$model-dec"* 2>/dev/null | sort) )
         if [ "${#pages[@]}" -ne 2 ]; then
             fail "$model: expected 2 decoded pages, got ${#pages[@]}"
@@ -121,8 +122,65 @@ else
         # whole macOS chain is tested through cupsd in cups-queue-test.sh.
     done <<'EOF'
 HP-LaserJet-Pro-P1102w zjs 192 96
+HP-LaserJet-P2035 zjs1 192 96
 HP-LaserJet-P1005 xqx 176 84
 EOF
+
+    # Every PPD: the filter must pick the PPD's protocol and produce a
+    # stream that decodes to the two test pages.
+    ras=$OUT/HP-LaserJet-Pro-P1102w.ras
+    if [ -s "$ras" ]; then
+        n=0; bad=0
+        for f in ppd/*.ppd; do
+            model=$(basename "$f" .ppd)
+            proto=$(sed -n 's/^\*hpjbigProtocol: *"\(.*\)"/\1/p' "$f")
+            ppd=$OUT/all-$model.ppd
+            sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" "$f" > "$ppd"
+            out=$OUT/all-$model.out
+            if ! HPJBIG_ASSUME_FIRMWARE=1 PPD=$ppd "$B/rastertohpjbig" 1 test test 1 "" "$ras" \
+                    > "$out" 2> "$out.log"; then
+                fail "$model: filter failed"; bad=1; continue
+            fi
+            magic=$($PY - "$out" <<'EOF'
+import sys
+d = open(sys.argv[1], 'rb').read()
+i = d.find(b'\x1b%-12345X', 10) + 9      # end of the PJL header
+m = d[i:i + 4]
+if m == b'JZJZ':
+    rsvd = int.from_bytes(d[i + 16:i + 18], 'big')
+    print('zjs1' if rsvd == 0x24 else 'zjs')
+elif m == b',XQX':
+    print('xqx')
+else:
+    print('unknown')
+EOF
+)
+            if [ "$magic" != "$proto" ]; then
+                fail "$model: PPD says $proto, stream is $magic"; bad=1; continue
+            fi
+            dec=zjsdecode; [ "$proto" = xqx ] && dec=xqxdecode
+            rm -f "$OUT/all-dec"*
+            "$B/$dec" -d "$OUT/all-dec" < "$out" > /dev/null 2>&1 || true
+            pages=$(ls "$OUT/all-dec"* 2>/dev/null | wc -l | tr -d ' ')
+            if [ "$pages" != 2 ]; then
+                fail "$model: $pages decoded pages, expected 2"; bad=1; continue
+            fi
+            rm -f "$out" "$OUT/all-dec"*
+            n=$((n + 1))
+        done
+        [ $bad = 0 ] && pass "all $n PPDs: filter uses each PPD's protocol and the output decodes"
+    fi
+fi
+
+# ----------------------------------------------------------------- PPDs
+if command -v cupstestppd >/dev/null; then
+    bad=0
+    for f in ppd/*.ppd; do
+        if ! cupstestppd -q -I filters -W translations "$f" > "$OUT/cupstestppd.txt" 2>&1; then
+            fail "cupstestppd $(basename "$f")"; sed 's/^/   /' "$OUT/cupstestppd.txt" | head -20; bad=1
+        fi
+    done
+    [ $bad = 0 ] && pass "cupstestppd: all $(ls ppd/*.ppd | wc -l | tr -d ' ') PPDs"
 fi
 
 echo
