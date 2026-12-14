@@ -74,7 +74,7 @@ static void die(const char *fmt, ...)
 /* ---------- pages ---------- */
 
 #define GPAGE 0x1000ULL                 /* guest (Intel) page */
-#define PAGEZERO_END 0x200000000ULL   /* we link with -pagezero_size 0x200000000 */
+#define WINDOW_END 0x180000000ULL     /* we link with -image_base 0x180000000: below it is free for windows */
 static uint64_t HPAGE;                  /* host page, 16 KB on Apple silicon */
 #define DOWN(x, p) ((x) & ~((p) - 1))
 #define UP(x, p) (((x) + (p) - 1) & ~((p) - 1))
@@ -444,13 +444,20 @@ static struct image load_image(const char *path, bool main_exe)
                 if (c->cmd == LC_DYLD_CHAINED_FIXUPS) fixups = true;
             }
             if (!fixups) {
-                if (lo % GPAGE || hi > PAGEZERO_END)
+                if (lo % GPAGE || hi > WINDOW_END)
                     die("%s must load at %#llx-%#llx, which this Mac reserves for itself", path,
                         (unsigned long long)lo, (unsigned long long)hi);
                 mach_vm_address_t r = lo; mach_vm_size_t rs; vm_region_basic_info_data_64_t bi;
                 mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t on;
                 if (mach_vm_region(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on) == KERN_SUCCESS && r < hi)
                     die("%s must load at %#llx, where this process already has memory", path, (unsigned long long)lo);
+                /* where the kernel would let us have those addresses, hold them, so nothing of
+                   ours or of the Intel program's lands where the Intel code sees its window */
+                for (uint64_t p = DOWN(lo, HPAGE); p < hi; p += HPAGE) {
+                    mach_vm_address_t h = p;
+                    if (mach_vm_allocate(mach_task_self(), &h, HPAGE, VM_FLAGS_FIXED) == KERN_SUCCESS)
+                        mach_vm_protect(mach_task_self(), h, HPAGE, true, VM_PROT_NONE);
+                }
                 at = 0;
                 if (mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_ANYWHERE)) die("no memory for %s", path);
                 win_lo = lo; win_hi = lo + size; win_host = at;
@@ -880,6 +887,20 @@ static void hook_syscall(uc_engine *u, void *user)
             }
             break;
         }
+        case 47:                                /* mach_msg2(msg, options, bits|size, remote|local, voucher|id, ...) */
+            if ((a[1] & 3) == 3 && (uint32_t)a[3] == mach_task_self() && (a[4] >> 32) == 8000) {
+                /* task_restartable_ranges_register: the arm64 kernel won't take Intel ranges.
+                   They only matter for code the kernel interrupts, which ours never is: say yes. */
+                uint32_t *m = (uint32_t *)(uintptr_t)a[0];
+                uint32_t local = (uint32_t)(a[3] >> 32);
+                m[0] = 0x1200; m[1] = 36; m[2] = 0; m[3] = local; m[4] = 0; m[5] = 8100;
+                m[6] = 0; m[7] = 0; m[8] = 0;               /* NDR, RetCode = KERN_SUCCESS */
+                r0 = 0;
+                TRACE("mach_msg2: answered task_restartable_ranges_register ourselves\n");
+                break;
+            }
+            handled = false;
+            break;
         default:
             handled = false;
         }
