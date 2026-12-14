@@ -14,6 +14,7 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 PPDDIR=/Library/Printers/PPDs/Contents/Resources
 FAILS=0
 sudo cupsctl --debug-logging || true
+sudo cupsctl MaxLogSize=0 || true   # keep the whole log: the checks below read it
 
 while read -r model proto ulx uly printer expect; do
     q=hpjbig_${model//-/_}
@@ -25,8 +26,8 @@ while read -r model proto ulx uly printer expect; do
     gzip -dc "$PPDDIR/hpjbig-$model.ppd.gz" > "$OUT/$model.ppd"
     sudo lpadmin -p "$q" -E -v socket://127.0.0.1:9100 -P "$OUT/$model.ppd"
     sudo cupsenable "$q"
-    logstart=$(sudo sh -c 'wc -l < /var/log/cups/error_log' 2>/dev/null | tr -d ' ' || true); logstart=${logstart:-0}
-    lp -d "$q" -t "hpjbig test" tests/testpage.pdf
+    req=$(lp -d "$q" -t "hpjbig test" tests/testpage.pdf); echo "$req"
+    job=${req##*-}; job=${job%% *}
     # wait for the job to leave the queue, noting the alerts CUPS shows
     # for the printer meanwhile (what Print Center shows)
     : > "$OUT/$model.alerts"
@@ -59,7 +60,8 @@ while read -r model proto ulx uly printer expect; do
         # driver for that model reported it (the reasons in the list
         # below), and be cleared when the printer is ready.
         sort -u "$OUT/$model.alerts" | sed 's/^/   seen: /'
-        log=$(sudo tail -n "+$((logstart + 1))" /var/log/cups/error_log | grep -E "STATE: [+-]|INFO: " | grep -vE "firmware|Printer: " | tail -40 || true)
+        # this job's lines only (cupsd may have rotated the log meanwhile)
+        log=$(sudo cat /var/log/cups/error_log.O /var/log/cups/error_log 2>/dev/null | grep -F "[Job $job]" | grep -E "STATE: [+-]|INFO: " | grep -vE "firmware|Printer: " | tail -40 || true)
         echo "$log"
         for r in ${expect//,/ }; do
             if grep -q "STATE: +$r" <<<"$log" && grep -q "$r" "$OUT/$model.alerts"; then
