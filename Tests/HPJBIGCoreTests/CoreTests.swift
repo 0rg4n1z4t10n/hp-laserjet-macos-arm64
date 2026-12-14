@@ -120,14 +120,14 @@ final class StatusTests: XCTestCase {
         XCTAssertEqual(msgs[0].code, 41101)
         XCTAssertEqual(msgs[0].display, "Load paper")
         // HP's driver called 411xx "manual feed" and set media-needed.
-        XCTAssertEqual(tr.handle(msgs[0]), ["INFO: Load paper in the printer (manual feed).", "STATE: +media-needed-error"])
+        XCTAssertEqual(tr.handle(msgs[0]), ["INFO: Manual feed: load paper in the manual feed tray and press the Go button.", "STATE: +media-needed-error"])
         XCTAssertTrue(tr.stopped)
         // Out of paper next: HP cleared the old reason and set the new one.
         let out = split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=41002\r\n\u{0c}".utf8))
-        XCTAssertEqual(tr.handle(out[0]), ["INFO: The printer is out of paper.", "STATE: -media-needed-error", "STATE: +media-empty-error"])
+        XCTAssertEqual(tr.handle(out[0]), ["INFO: Out of paper or misfeed: add or reload paper and press the Go button.", "STATE: -media-needed-error", "STATE: +media-empty-error"])
         XCTAssertEqual(tr.handle(out[0]), [])
         let ready = split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=10023\r\nDISPLAY=\"Printing\"\r\nONLINE=TRUE\r\n\u{0c}".utf8))
-        XCTAssertEqual(tr.handle(ready[0]), ["INFO: Ready", "STATE: -media-empty-error"])
+        XCTAssertEqual(tr.handle(ready[0]), ["INFO: Printer ready", "STATE: -media-empty-error"])
         XCTAssertFalse(tr.stopped)
         let end = split.feed(Array("@PJL USTATUS JOB\r\nEND\r\nNAME=\"\"\r\nPAGES=1\r\n\u{0c}".utf8))
         XCTAssertEqual(tr.handle(end[0]), [])
@@ -139,7 +139,7 @@ final class StatusTests: XCTestCase {
         var tr = PJLStateTracker()
         var split = PJLReplySplitter()
         let m = split.feed(Array("garbage@PJL INFO STATUS\nCODE=42000\nONLINE=FALSE\n\u{0c}".utf8))
-        XCTAssertEqual(tr.handle(m[0]), ["INFO: Paper jam where the paper goes in.", "STATE: +media-jam-error"])
+        XCTAssertEqual(tr.handle(m[0]), ["INFO: Paper jam where the paper goes in: remove the jammed paper and close the print cartridge door.", "STATE: +media-jam-error"])
         XCTAssertEqual(tr.clearAll(), ["STATE: -media-jam-error"])
         XCTAssertEqual(pjlCondition(10001), .ready)
         // HP's table, code by code.
@@ -154,7 +154,7 @@ final class StatusTests: XCTestCase {
         XCTAssertEqual(pjlCondition(10006), .warning("toner-low"))
         for (_, c) in hpStatusTable where c != "PrinterReady" {
             XCTAssertNotNil(hpStateReasons[c], c)
-            XCTAssertNotNil(hpConditionMessages[c], c)
+            XCTAssertEqual(hpConditionMessages[c] == nil, c == "DoorOpen", c)
         }
     }
 

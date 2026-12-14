@@ -111,19 +111,21 @@ public let hpStateReasons: [String: String] = [
     "EngineComm": "connecting-to-device",
 ]
 
-/// What Print Center shows as the printer's message for each condition.
+/// The message HP's driver showed for each condition (from the
+/// *cupsIPPReason entries of HP's PPDs; worded here in our own words).
+/// HP's PPDs had none for DoorOpen, so it showed no message for it.
 public let hpConditionMessages: [String: String] = [
-    "CoverOpen": "The printer's cover is open.",
-    "DoorOpen": "Paper jam: the printer's door is open.",
-    "OutOfPaper": "The printer is out of paper.",
-    "ManualFeed": "Load paper in the printer (manual feed).",
-    "ManualDuplex": "Turn the printed pages over and put them back in the printer to print the other side.",
-    "TonerMissing": "The toner cartridge is missing or not seated.",
-    "InputJam": "Paper jam where the paper goes in.",
-    "OutputJam": "Paper jam where the paper comes out.",
-    "EngineFuser": "Printer error (fuser). Switch the printer off and on again.",
-    "EngineScanner": "Printer error (laser scanner). Switch the printer off and on again.",
-    "EngineComm": "Printer error (engine communication). Switch the printer off and on again.",
+    "PrinterReady": "Printer ready",
+    "CoverOpen": "Cover open: the print cartridge door is open, or the print cartridge is missing.",
+    "ManualDuplex": "Manual duplex: without turning the stack, move the printed pages from the output bin to the input tray, printed side down, keeping any blank sheets. Then press the Go button.",
+    "TonerMissing": "Toner missing: the print cartridge door is open, or the print cartridge is missing.",
+    "ManualFeed": "Manual feed: load paper in the manual feed tray and press the Go button.",
+    "OutOfPaper": "Out of paper or misfeed: add or reload paper and press the Go button.",
+    "InputJam": "Paper jam where the paper goes in: remove the jammed paper and close the print cartridge door.",
+    "OutputJam": "Paper jam where the paper comes out: remove the jammed paper and close the print cartridge door.",
+    "EngineFuser": "Internal printer error (fuser)",
+    "EngineScanner": "Internal printer error (laser scanner)",
+    "EngineComm": "Internal printer error (engine communication)",
 ]
 
 public func hpCondition(_ code: Int) -> String? {
@@ -176,10 +178,9 @@ public struct PJLStateTracker {
             want = reasons
             if code >= 40000, !m.display.isEmpty { lines.append("INFO: Printer: \(m.display)") }
         }
+        // HP showed its message each time the printer's code changed.
         if let c = hpCondition(code), let msg = hpConditionMessages[c], code != lastCode {
             lines.append("INFO: " + msg)
-        } else if hpCondition(code) == "PrinterReady", code != lastCode, !reasons.isEmpty {
-            lines.append("INFO: Ready")
         }
         lastCode = code
         let gone = reasons.subtracting(want).sorted()

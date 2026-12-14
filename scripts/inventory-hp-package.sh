@@ -222,6 +222,12 @@ find "$X" -type f \( -name rasterToHPZJS -o -name commandToHPZJS \) | sort | whi
     otool -arch x86_64 -tvV "$f" 2>/dev/null > "$WORK/dis.txt"
     echo "      methods of the status classes:"
     awk '$1 == "name" && NF >= 3 { n=$NF } $1 == "imp" { line=$0; sub(/^ */, "", line); if (tolower(n line) ~ /status|pjl|tracker|state|response|suppl|code/) print "         " n "  " line }' "$WORK/objc.txt" | sort -u | head -150
+    echo "      the methods that choose the printer state, with their strings:"
+    python3 -I "$ROOT/scripts/hp-objc-methods.py" "$f" "$WORK/objc.txt" "$WORK/dis.txt" \
+        printerStateReasonsForCode: handleDeviceStatusResponse: reportPrinterStateReasons: \
+        clearPrinterStateReasons: clearAllKnownStates statusTracker:didNoticeDeviceResponse: \
+        reportedErrorPrinterStateReasons reportedWarningPrinterStateReasons reportedNoticePrinterStateReasons \
+        2>&1 | head -2500
     echo "      status-code-sized numbers it compares (10000-59999), with the lines around them:"
     awk 'function hex(h,   i, v) { v = 0; for (i = 3; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return v }
          NR==FNR { if (match($0, /\$0x[0-9a-f]+,/)) { v=hex(substr($0, RSTART+1, RLENGTH-2)); if (v >= 10000 && v < 60000) for (i=FNR-6;i<=FNR+3;i++) want[i]=1 } next }
