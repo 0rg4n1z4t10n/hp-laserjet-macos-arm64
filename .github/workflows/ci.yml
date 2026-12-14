@@ -119,7 +119,7 @@ jobs:
     # is never uploaded; only the text reports are kept.
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: System
@@ -131,7 +131,16 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q numpy
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - name: Compare with HP's drivers
+      - name: Download HP's package from Apple
+        run: |
+          url=$(sed -n 's/^DMG_URL="\(.*\)"$/\1/p' scripts/hpjbig-get-firmware)
+          curl -fL --retry 3 -sS -o "$RUNNER_TEMP/hp.dmg" "$url"
+          echo "HP_DMG=$RUNNER_TEMP/hp.dmg" >> "$GITHUB_ENV"
+      - name: Compare with HP's drivers (P1102w and P1005, with logs)
+        timeout-minutes: 20
+        run: ORACLE_VERBOSE=1 OUT=build/oracle-first ./tests/hp-oracle.sh HP-LaserJet-Pro-P1102w HP-LaserJet-P1005
+      - name: Compare with HP's drivers (every model)
+        timeout-minutes: 50
         run: |
           ./tests/hp-oracle.sh
           { echo '### Comparison with the HP drivers'; echo '```'; cat build/oracle/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -144,6 +153,8 @@ jobs:
             build/oracle/**/*.txt
             build/oracle/**/*.log
             build/oracle/**/*.size
+            build/oracle-first/**/*.txt
+            build/oracle-first/**/*.log
 
   hp-package-inventory:
     # What Apple's last HP driver package contains for these printers, and

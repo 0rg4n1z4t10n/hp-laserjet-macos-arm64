@@ -120,13 +120,18 @@ for model in "${models[@]}"; do
         fi
         # HP's filter.  No printer is attached: give it no back channel, and a
         # file device so it does not try to send firmware or ask for status.
-        perl -e 'alarm shift; exec @ARGV' 180 \
+        perl -e 'alarm shift; exec @ARGV' ${HP_TIMEOUT:-60} \
         env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin PPD="$hp_ppd" DEVICE_URI=file:///dev/null \
             CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
             PRINTER=oracle TMPDIR="$WORK" LANG=en_US.UTF-8 \
             "$hp_flt" 1 oracle oracle 1 "media=$media" "$WORK/in.ras" \
             > "$WORK/hp.out" 2> "$d/hp-filter.log" < /dev/null
         echo "exit $?" >> "$d/hp-filter.log"
+        if [ -n "${ORACLE_VERBOSE:-}" ]; then
+            echo "-- HP filter log ($model $case):"; tail -25 "$d/hp-filter.log"
+            echo "-- raster log:"; tail -5 "$d/raster.log"
+            ls -l "$WORK/in.ras" "$WORK/hp.out"
+        fi
         HPJBIG_ASSUME_FIRMWARE=1 HPJBIG_FIXED_DATETIME=20260101000000 PPD=$WORK/ours.ppd \
             "$B/rastertohpjbig" 1 oracle oracle 1 "media=$media" "$WORK/in.ras" < /dev/null \
             > "$WORK/ours.out" 2> "$d/ours-filter.log"
