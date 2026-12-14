@@ -138,12 +138,18 @@ byte with Rosetta.  As of 2026-12-14, on macOS 15 and 26:
 
 - an Intel C test and a Foundation (Objective-C) test pass;
 - the P1102w's `rastertozjs`, run on a CUPS raster page, gives the same
-  bytes as under Rosetta (about 20 s against Rosetta's 1 s);
+  bytes as under Rosetta (3 to 4 s against Rosetta's 1 to 2 s);
 - the P1005's `rasterToHPZJS`, run by `cupsfilter` from HP's printer file,
-  gives the same bytes as under Rosetta (about 30 s against 1 s).
+  gives the same bytes as under Rosetta (6 to 7 s against 1 s).
 
-Speed is the next thing to work on; Unicorn translates code one small block
-at a time and our lock switches threads often.
+Speed so far came from three changes to Unicorn, kept as a patch
+(`v1/emu/unicorn-fast-writes.patch`, applied when CI builds Unicorn):
+written pages go back to the fast path once no translated code comes from
+them, a fault hook no longer keeps every page on the slow path, and there
+is no exit check after every load and store (a failed store stops from its
+own slow path, as loads already did).  Together they took a page from 20 to
+30 s down to the figures above.  Starting up (about 2 s, mostly dyld and
+libSystem setting up) is now the largest part of a short job.
 
 ## Testing
 
