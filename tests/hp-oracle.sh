@@ -109,6 +109,18 @@ print(len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", d)) or 1)
 PYEOF
 }
 
+page_done() {   # has the stream in $1 finished its first page?
+    local dd; dd=$(mktemp -d "$WORK/pd.XXXXXX")
+    if LC_ALL=C grep -a -q ',XQX' "$1"; then
+        (cd "$dd" && perl -e 'alarm shift; exec @ARGV' 10 "$B/xqxdecode" -d "$dd/x" < "$1" 2>/dev/null) | grep -q 'XQX_END_PAGE'
+    else
+        (cd "$dd" && perl -e 'alarm shift; exec @ARGV' 10 "$B/zjsdecode" -d "$dd/x" < "$1" 2>/dev/null) | grep -q 'ZJT_END_PAGE'
+    fi
+    local r=$?
+    rm -r "${dd:?}"
+    return $r
+}
+
 # One model: writes its report lines to $OUT/$model/log.txt and its summary
 # lines to $OUT/$model/summary.txt.  Each model has its own work folder, so
 # several can run at once.
@@ -130,7 +142,7 @@ run_model() {
         echo "$model: HP filter $hp_flt is missing"; return
     fi
     sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" "$ours" > "$W/ours.ppd"
-    local case pdf media pages p name d t0 who magic wd range
+    local case pdf media pages p name d t0 who magic wd range hp_pid last still sz
     while read -r case pdf media; do
         # HP's rasterToHPZJS (P1005, 1022 and the like) is slow (about a
         # minute a page) and ends the job early if it gets a signal, so it
@@ -149,13 +161,36 @@ run_model() {
             fi
             # HP's filter.  No printer is attached: give it no back channel,
             # and a file device so it does not send firmware or ask for status.
+            # With one page per job, once its page has ended (the decoder sees
+            # the end of the page) and the file has stopped growing for
+            # HP_IDLE seconds, the filter is only
+            # waiting for a printer, so it gets SIGALRM, which it handles by
+            # ending the job cleanly (as a time limit does).
             t0=$(date +%s)
             perl -e 'alarm shift; exec @ARGV' ${HP_TIMEOUT:-900} \
             env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin PPD="$hp_ppd" DEVICE_URI=file:///dev/null \
                 CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
                 PRINTER=oracle TMPDIR="$W" LANG=en_US.UTF-8 \
                 "$hp_flt" 1 oracle oracle 1 "media=$media" "$W/in.ras" \
-                > "$W/hp.out" 2> "$d/hp-filter.log" < /dev/null
+                > "$W/hp.out" 2> "$d/hp-filter.log" < /dev/null &
+            hp_pid=$!
+            if [ "$p" != all ]; then
+                last=-1; still=0
+                while kill -0 "$hp_pid" 2>/dev/null; do
+                    sleep 2
+                    sz=$(wc -c < "$W/hp.out" | tr -d ' ')
+                    if [ "$sz" = "$last" ] && [ "$sz" -gt 0 ] && page_done "$W/hp.out"; then
+                        still=$((still + 2))
+                        if [ "$still" -ge "${HP_IDLE:-20}" ]; then
+                            echo "oracle: output idle for ${still} s, sending SIGALRM" >> "$d/hp-filter.log"
+                            kill -ALRM "$hp_pid" 2>/dev/null; break
+                        fi
+                    else
+                        still=0; last=$sz
+                    fi
+                done
+            fi
+            wait "$hp_pid"
             echo "exit $?, $(( $(date +%s) - t0 )) s" >> "$d/hp-filter.log"
             if [ -n "${ORACLE_VERBOSE:-}" ]; then
                 echo "-- HP filter log ($model $name):"; head -8 "$d/hp-filter.log"; echo ...; tail -12 "$d/hp-filter.log"
