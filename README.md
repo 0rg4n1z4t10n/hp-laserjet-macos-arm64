@@ -161,15 +161,19 @@ way) from the Mac over the USB cable, like HP's old setup tools did.
 Utility**. For a printer added with this driver, it's in System Settings >
 Printers & Scanners > the printer > **Options & Supplies** > **Utility** >
 **Open Printer Utility**, where HP's utility used to be. It's also in
-`/Library/Printers/hpjbig/`. Press **Look for Networks**, pick yours, press
-**Join** and type the password. When the printer has joined, the window
+`/Library/Printers/hpjbig/`. Opened from a printer's Utility tab, it goes
+straight to that printer and shows the networks it can see; opened by
+itself, it picks the hpjbig printer with Wi-Fi, or lets you choose one in
+the **Printer** menu (or any HP printer on USB, or one at a network
+address). Pick your network, press **Join** and type the password. When the printer has joined, the window
 shows its address. A printer added with an older version of the driver
 gets the Utility tab when the new version is installed.
 
-It opens from the printer's options rather than as a page of System
-Settings because that is where macOS offers a printer's own utility, and
-the framework third-party System Settings panes use (PreferencePanes) is
-deprecated by Apple.
+It opens as its own window from the printer's options because that is the
+only place macOS offers a driver's own utility: the Utility tab shows just
+the button, with no way for a driver to put its own controls inside it
+(HP's utility opened the same way). The framework third-party System
+Settings panes use (PreferencePanes) is deprecated by Apple.
 
 **In Terminal:**
 

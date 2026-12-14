@@ -22,18 +22,7 @@ func line(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 
 /// The way to reach the printer's settings for a CUPS device URI.
 func transport(for uri: String) throws -> LEDMTransport? {
-    guard let u = URLComponents(string: uri), let scheme = u.scheme?.lowercased() else { return nil }
-    switch scheme {
-    case "usb":
-        let serial = u.queryItems?.first { $0.name == "serial" }?.value
-        return try USBTransport(pid: -1, verbose: 0, serial: serial)
-    case "socket", "ipp", "ipps", "http", "https", "lpd":
-        guard let h = u.host, !h.isEmpty else { return nil }
-        // An IPv6 address is taken whole (no port), as the Wi-Fi tool does.
-        return TCPTransport(spec: h.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
-    default:
-        return nil   // dnssd:// and others: no address to reach
-    }
+    try transport(forDeviceURI: uri)
 }
 
 /// Reads the supply page.  Nil (with a DEBUG line) when it can't.

@@ -35,6 +35,11 @@ enum Connection: String, CaseIterable, Identifiable {
 final class WifiModel: ObservableObject {
     @Published var connection: Connection = .usb
     @Published var address = ""
+    /// The hpjbig printers on this Mac, and which one to use: "q:NAME" for
+    /// one of them, else "usb" (any HP printer on USB) or "address".
+    @Published var queues: [PrinterQueue] = []
+    @Published var target = "usb"
+    var currentQueue: PrinterQueue? { queues.first { "q:" + $0.name == target } }
 
     @Published var busy: String? = nil              // what is running, if anything
     @Published var printer = ""                     // where the printer was reached
@@ -46,7 +51,7 @@ final class WifiModel: ObservableObject {
     @Published var error: String? = nil
     @Published var joined: String? = nil            // the printer's new address after a join
 
-    private let queue = DispatchQueue(label: "hpjbig.utility.ledm")
+    private let work = DispatchQueue(label: "hpjbig.utility.ledm")
     private var warnings: [String] = []
 
     init() {
@@ -64,24 +69,34 @@ final class WifiModel: ObservableObject {
     private func run<T>(_ what: String, _ body: @escaping (LEDMClient, WifiAdapter) throws -> T,
                         done: @escaping (T) -> Void) {
         guard busy == nil else { return }
+        let queue = currentQueue
+        connection = queue.map { $0.uri.lowercased().hasPrefix("usb:") ? .usb : .network }
+            ?? (target == "address" ? .network : .usb)
         let conn = connection
         let host = address.trimmingCharacters(in: .whitespaces)
-        if conn == .network && host.isEmpty {
+        if queue == nil && conn == .network && host.isEmpty {
             error = "Type the printer's network address, for example 192.168.1.20."
             return
         }
         busy = what
         error = nil
         warnings = []
-        queue.async {
+        work.async {
             let result: Result<(T, String), Error> = Result {
-                let transport: LEDMTransport = conn == .usb
-                    ? try USBTransport(pid: -1, verbose: 0)
-                    : TCPTransport(spec: host)
-                let client = LEDMClient(transport: transport)
+                let tr: LEDMTransport
+                if let q = queue {
+                    guard let t = try transport(forDeviceURI: q.uri) else {
+                        throw Failure(description: "“\(q.label)” was added by its Bonjour name, so this window can't "
+                            + "tell its address. Choose “Printer at an address” and type it, or connect it with USB.")
+                    }
+                    tr = t
+                } else {
+                    tr = conn == .usb ? try USBTransport(pid: -1, verbose: 0) : TCPTransport(spec: host)
+                }
+                let client = LEDMClient(transport: tr)
                 client.log = { _ in }
                 let ad = try client.findWifiAdapter()
-                return (try body(client, ad), transport.whereDescription)
+                return (try body(client, ad), tr.whereDescription)
             }
             DispatchQueue.main.async {
                 self.busy = nil
@@ -119,6 +134,47 @@ final class WifiModel: ObservableObject {
 
     // MARK: actions
 
+    /// Finds the hpjbig printers, picks the one the app was opened for
+    /// (or the only one with Wi-Fi), then reads its Wi-Fi settings and the
+    /// networks it can see.
+    func start(hints: [String]) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let qs = Queues.hpjbig()
+            DispatchQueue.main.async {
+                self.queues = qs
+                self.open(hints: hints)
+            }
+        }
+    }
+
+    /// Opens the printer named in `hints` (see LaunchInfo), if any.
+    func open(hints: [String]) {
+        let pick = QueueParsing.named(hints, in: queues) ?? (target.hasPrefix("q:") ? currentQueue : nil)
+            ?? (queues.filter(\.hasWifi).count == 1 ? queues.first(where: \.hasWifi) : nil)
+        LaunchInfo.shared.log("printers \(queues.map(\.name)); opening \(pick?.name ?? "none")")
+        guard let q = pick else {
+            if !queues.isEmpty && !target.hasPrefix("q:") { target = "q:" + queues[0].name }
+            refresh()
+            return
+        }
+        target = "q:" + q.name
+        refreshAndScan()
+    }
+
+    /// Status and networks in one go, for when the window opens.
+    func refreshAndScan() {
+        run("Reading the printer's Wi-Fi settings…", { c, ad -> (WifiAdapter, WifiStatus, [WifiNetwork]?) in
+            let st = c.status(ad)
+            if ad.power.lowercased() != "on" { c.setPower(ad, "on") }
+            return (ad, st, try? c.scan(ad))
+        }) { r in
+            self.adapterPower = r.0.power
+            self.currentNetwork = r.1.ssid
+            self.currentAddress = usableIP(r.1.ip) ? r.1.ip : ""
+            if let nets = r.2 { self.show(nets) }
+        }
+    }
+
     func refresh() {
         run("Reading the printer's Wi-Fi settings…", { c, ad in (ad, c.status(ad)) }) { r in
             self.adapterPower = r.0.power
@@ -131,20 +187,22 @@ final class WifiModel: ObservableObject {
         run("Looking for networks…", { c, ad -> [WifiNetwork] in
             if ad.power.lowercased() != "on" { c.setPower(ad, "on") }
             do { return try c.scan(ad) } catch { throw Failure(description: "\(error)") }
-        }) { nets in
-            var best: [String: NetworkRow] = [:]
-            for n in nets {
-                let row = NetworkRow(ssid: n.ssid, signal: Int(n.strength) ?? -1, security: n.encryption,
-                                     channel: n.channel, mode: n.mode)
-                if let b = best[n.ssid], b.signal >= row.signal { continue }
-                best[n.ssid] = row
-            }
-            self.networks = best.values.sorted {
-                $0.signal != $1.signal ? $0.signal > $1.signal
-                    : $0.ssid.localizedCaseInsensitiveCompare($1.ssid) == .orderedAscending
-            }
-            self.scanned = true
+        }) { nets in self.show(nets) }
+    }
+
+    private func show(_ nets: [WifiNetwork]) {
+        var best: [String: NetworkRow] = [:]
+        for n in nets {
+            let row = NetworkRow(ssid: n.ssid, signal: Int(n.strength) ?? -1, security: n.encryption,
+                                 channel: n.channel, mode: n.mode)
+            if let b = best[n.ssid], b.signal >= row.signal { continue }
+            best[n.ssid] = row
         }
+        networks = best.values.sorted {
+            $0.signal != $1.signal ? $0.signal > $1.signal
+                : $0.ssid.localizedCaseInsensitiveCompare($1.ssid) == .orderedAscending
+        }
+        scanned = true
     }
 
     /// Checks a password before anything is sent.  Nil when it is fine.

@@ -353,3 +353,21 @@ public final class USBTransport: LEDMTransport {
         return resp.isEmpty ? nil : resp
     }
 }
+
+/// The way to reach a printer's settings for its CUPS device URI: the USB
+/// printer with that serial number, or port 80 at the URI's host.  Nil for
+/// URIs that name no address (dnssd:// and the like).
+public func transport(forDeviceURI uri: String) throws -> LEDMTransport? {
+    guard let u = URLComponents(string: uri), let scheme = u.scheme?.lowercased() else { return nil }
+    switch scheme {
+    case "usb":
+        let serial = u.queryItems?.first { $0.name == "serial" }?.value
+        return try USBTransport(pid: -1, verbose: 0, serial: serial)
+    case "socket", "ipp", "ipps", "http", "https", "lpd":
+        guard let h = u.host, !h.isEmpty else { return nil }
+        // An IPv6 address is taken whole (no port), as the Wi-Fi tool does.
+        return TCPTransport(spec: h.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
+    default:
+        return nil
+    }
+}

@@ -7,6 +7,7 @@
 // Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
 
 import AppKit
+import Combine
 import HPJBIGCore
 import SwiftUI
 
@@ -24,11 +25,19 @@ struct UtilityApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let events = LaunchEvents()
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        _ = LaunchInfo.shared
+        events.install()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
 struct ContentView: View {
     @StateObject private var model = WifiModel()
+    @ObservedObject private var launch = LaunchInfo.shared
     @State private var selection: NetworkRow.ID? = nil
     @State private var joining: NetworkRow? = nil
     @State private var otherNetwork = false
@@ -59,7 +68,8 @@ struct ContentView: View {
         }
         .padding(20)
         .frame(width: 560)
-        .onAppear { model.refresh() }
+        .onAppear { model.start(hints: launch.hints) }
+        .onReceive(launch.$hints.dropFirst()) { hints in model.open(hints: hints) }
         .sheet(item: $joining) { net in
             JoinSheet(network: net) { password in
                 joining = nil
@@ -77,18 +87,26 @@ struct ContentView: View {
     private var connectionBox: some View {
         GroupBox {
             HStack {
-                Picker("Reach the printer by", selection: $model.connection) {
-                    ForEach(Connection.allCases) { Text($0.rawValue).tag($0) }
+                Picker("Printer", selection: $model.target) {
+                    ForEach(model.queues) { q in Text(q.label).tag("q:" + q.name) }
+                    if !model.queues.isEmpty { Divider() }
+                    Text("Any HP printer on USB").tag("usb")
+                    Text("Printer at an address").tag("address")
                 }
-                .pickerStyle(.segmented)
                 .fixedSize()
-                if model.connection == .network {
+                .onChange(of: model.target) { t in
+                    model.networks = []
+                    model.scanned = false
+                    model.joined = nil
+                    if t != "address" { model.refreshAndScan() }
+                }
+                if model.target == "address" {
                     TextField("Printer address", text: $model.address)
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit { model.refresh() }
+                        .onSubmit { model.refreshAndScan() }
                 }
                 Spacer()
-                Button("Refresh") { model.refresh() }
+                Button("Refresh") { model.refreshAndScan() }
                     .disabled(model.busy != nil)
             }
             .padding(4)
@@ -96,7 +114,7 @@ struct ContentView: View {
     }
 
     private var statusBox: some View {
-        GroupBox("Printer") {
+        GroupBox(model.currentQueue.map { "Wi-Fi settings of “\($0.label)”" } ?? "Printer") {
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Connected through", value: model.printer.isEmpty ? "—" : model.printer)
                 LabeledContent("Wi-Fi network", value: model.currentNetwork.isEmpty ? "None"

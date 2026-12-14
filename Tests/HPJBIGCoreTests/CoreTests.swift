@@ -51,6 +51,26 @@ final class CoreTests: XCTestCase {
                        "400 Bad Request bad EncryptionType")
     }
 
+    func testQueues() {
+        let o = QueueParsing.parseOptions("copies=1 device-uri=usb://HP/P%201102w?serial=X1 "
+            + "printer-info='HP LaserJet P 1102w' printer-make-and-model='HP LaserJet Professional P1102w, hpjbig 0.2.9' "
+            + "printer-location=Desk\\ 2 printer-type=4180\n")
+        XCTAssertEqual(o["device-uri"], "usb://HP/P%201102w?serial=X1")
+        XCTAssertEqual(o["printer-info"], "HP LaserJet P 1102w")
+        XCTAssertEqual(o["printer-make-and-model"], "HP LaserJet Professional P1102w, hpjbig 0.2.9")
+        XCTAssertEqual(o["printer-location"], "Desk 2")
+        XCTAssertEqual(o["printer-type"], "4180")
+        let a = PrinterQueue(name: "HP_P1102w", info: "HP P1102w", model: o["printer-make-and-model"]!, uri: "usb://x")
+        let b = PrinterQueue(name: "P1005", info: "", model: "HP LaserJet P1005, hpjbig 0.2.9", uri: "usb://y")
+        XCTAssertTrue(a.hasWifi)
+        XCTAssertFalse(b.hasWifi)
+        XCTAssertTrue(PrinterQueue(name: "m", info: "", model: "HP LaserJet Professional M1217nfw MFP, hpjbig", uri: "").hasWifi)
+        XCTAssertEqual(QueueParsing.named(["ipp://localhost/printers/P1005"], in: [a, b])?.name, "P1005")
+        XCTAssertEqual(QueueParsing.named(["/private/etc/cups/ppd/HP_P1102w.ppd"], in: [a, b])?.name, "HP_P1102w")
+        XCTAssertEqual(QueueParsing.named(["HP P1102w"], in: [a, b])?.name, "HP_P1102w")
+        XCTAssertNil(QueueParsing.named(["something else"], in: [a, b]))
+    }
+
     func testXML() {
         let b = Array("<a:List><a:Item><n:Name> Wifi0 </n:Name></a:Item><a:Item><n:Name>Eth</n:Name><e/></a:Item></a:List>".utf8)
         var p = 0
