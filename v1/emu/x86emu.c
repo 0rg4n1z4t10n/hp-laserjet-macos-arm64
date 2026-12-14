@@ -46,7 +46,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/event.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -242,7 +241,7 @@ struct tstate {
     struct range pending_[256];
     int npending_;
     uint64_t retry_addr_;
-    uint64_t wq_self, wq_stack;             /* a pool thread's pthread and stack bottom */
+    uint64_t wq_self, wq_stack; bool bridged, br_done; uint64_t br_list, br_n;             /* a pool thread's pthread and stack bottom */
     mach_port_t port;
     struct tstate *next;
 };
@@ -816,108 +815,6 @@ static pthread_cond_t wq_c = PTHREAD_COND_INITIALIZER;
 static uint64_t wq_queue[1024];
 static int wq_head, wq_count, wq_idle, wq_starting, wq_threads;
 
-/* The process's kevent thread pool (kevent_qos on kqueue -1). The arm64 kernel would hand those events
-   to our own (arm64) threads, so they go to a kqueue of ours instead; a manager thread watches it and
-   wakes a pool thread, which takes the events itself into its own stack, the way the kernel lays them out. */
-#define WQ_KEV ((uint64_t)-1)
-#define KQ_EV_SIZE 72                           /* struct kevent_qos_s */
-#define KQ_LIST_LEN 16
-#define KQ_DATA_SIZE (32 << 10)
-static bool wq_kev_pending;
-static int wq_kq = -1, wq_mkq = -1;
-static pthread_once_t wq_kq_once = PTHREAD_ONCE_INIT;
-static void *wq_main(void *p);
-static void wq_spawn(int need);
-static uint32_t wq_flags(uint64_t prio);
-
-static int wq_need_locked(void)
-{
-    int need = wq_count + (wq_kev_pending ? 1 : 0) - wq_idle - wq_starting;
-    if (need > 64 - wq_threads) need = 64 - wq_threads;
-    if (need < 0) need = 0;
-    wq_starting += need;
-    wq_threads += need;
-    return need;
-}
-
-static void wq_mgr_arm(uint16_t flags)
-{
-    struct kevent k;
-    EV_SET(&k, wq_kq, EVFILT_READ, flags, 0, 0, NULL);
-    kevent(wq_mkq, &k, 1, NULL, 0, NULL);
-}
-
-static void *wq_mgr(void *p)
-{
-    (void)p;
-    for (;;) {
-        struct kevent ev;
-        if (kevent(wq_mkq, NULL, 0, &ev, 1, NULL) <= 0) continue;
-        pthread_mutex_lock(&wq_m);
-        wq_kev_pending = true;
-        int need = wq_need_locked();
-        pthread_cond_broadcast(&wq_c);
-        pthread_mutex_unlock(&wq_m);
-        wq_spawn(need);
-        TRACE("thread pool: kernel events waiting, %d new threads\n", need);
-    }
-    return NULL;
-}
-
-static void wq_kq_init(void)
-{
-    wq_kq = kqueue();
-    wq_mkq = kqueue();
-    if (wq_kq < 0 || wq_mkq < 0) die("no kqueue for the thread pool");
-    fcntl(wq_kq, F_SETFD, FD_CLOEXEC);
-    fcntl(wq_mkq, F_SETFD, FD_CLOEXEC);
-    wq_mgr_arm(EV_ADD | EV_DISPATCH);
-    pthread_t h;
-    if (pthread_create(&h, NULL, wq_mgr, NULL)) die("cannot start a thread");
-    pthread_detach(h);
-}
-
-/* take one waiting event into this pool thread's stack; returns how many (0 or 1) */
-static int kev_fetch(uint64_t *list, uint64_t *top, uint32_t *flags)
-{
-    *list = (ts->wq_self - KQ_LIST_LEN * KQ_EV_SIZE) & ~15ULL;
-    uint64_t buf = *list - KQ_DATA_SIZE;
-    uint64_t avail = KQ_DATA_SIZE;
-    uint64_t a[8] = { (uint64_t)wq_kq, 0, 0, *list, 1, buf, (uint64_t)(uintptr_t)&avail, 0x1 | 0x4 };  /* IMMEDIATE, STACK_DATA */
-    struct hostret hr = host_call(374, a);
-    wq_mgr_arm(EV_ENABLE | EV_DISPATCH);
-    if (hr.err || (int)hr.x0 <= 0) return 0;
-    *top = (buf + avail - 128) & ~15ULL;
-    int32_t qos = *(int32_t *)(uintptr_t)(*list + 12);
-    if (qos & 0x02000000) *flags = 0x00040000 | 0x00200000 | 0x00100000;    /* the event manager */
-    else *flags = wq_flags((uint32_t)qos);
-    *flags |= 0x00080000;                                                     /* KEVENT */
-    return (int)hr.x0;
-}
-
-/* wait (dropping the lock) for work, then set this pool thread up to do it */
-static uint64_t wq_wait(void);
-static void wq_take_work(bool reuse)
-{
-    for (;;) {
-        gil_unlock();
-        uint64_t prio = wq_wait();
-        gil_lock();
-        uint64_t list = 0, top = ts->wq_self;
-        uint32_t flags;
-        int n = 0;
-        if (prio == WQ_KEV) {
-            n = kev_fetch(&list, &top, &flags);
-            if (n <= 0) continue;
-        } else flags = wq_flags(prio);
-        if (reuse) flags |= 0x00020000;                                       /* REUSE */
-        /* when called from the system call, the instruction's length is added after us */
-        enter_thread(pthread_reg.wqthread - (reuse ? 2 : 0), ts->wq_self, ts->port, ts->wq_stack, list, flags,
-                     (uint64_t)n, entry_rsp(pthread_reg.wqthread, top), ts->wq_self + pthread_reg.tsd_offset);
-        return;
-    }
-}
-
 static uint32_t wq_flags(uint64_t prio)
 {
     uint32_t qos = (uint32_t)__builtin_ffsll((long long)((prio >> 8) & 0x3fff));
@@ -932,13 +829,8 @@ static uint64_t wq_wait(void)
 {
     pthread_mutex_lock(&wq_m);
     wq_idle++;
-    while (wq_count == 0 && !wq_kev_pending) pthread_cond_wait(&wq_c, &wq_m);
+    while (wq_count == 0) pthread_cond_wait(&wq_c, &wq_m);
     wq_idle--;
-    if (wq_kev_pending) {
-        wq_kev_pending = false;
-        pthread_mutex_unlock(&wq_m);
-        return WQ_KEV;
-    }
     uint64_t prio = wq_queue[wq_head];
     wq_head = (wq_head + 1) % 1024;
     wq_count--;
@@ -955,6 +847,7 @@ static void *wq_main(void *p)
     pthread_mutex_lock(&wq_m);
     wq_starting--;
     pthread_mutex_unlock(&wq_m);
+    uint64_t prio = wq_wait();
     gil_lock();
     register_thread();
     new_engine();
@@ -967,20 +860,88 @@ static void *wq_main(void *p)
     gprot_set(base, GPAGE, PROT_NONE);
     ts->wq_stack = base + GPAGE;
     ts->wq_self = base + GPAGE + WQ_STACK;
-    wq_take_work(false);
+    enter_thread(pthread_reg.wqthread, ts->wq_self, ts->port, ts->wq_stack, 0, wq_flags(prio), 0,
+                 entry_rsp(pthread_reg.wqthread, ts->wq_self), ts->wq_self + pthread_reg.tsd_offset);
     TRACE("pool thread %#x starts\n", ts->port);
     run_guest(pthread_reg.wqthread);
     return NULL;
 }
 
-static void wq_spawn(int need)
+/* The kernel's thread pool for kevents and workloops (kevent_qos on kqueue -1, kevent_id). Those calls go
+   to the kernel as they are; the kernel then runs our own (arm64) pool threads, with the events on their
+   stacks. Each such thread gets an Intel thread of its own (an engine, a stack, a pthread structure) and runs
+   the Intel libpthread's pool entry with the events; the changes it hands back go back to the kernel. */
+struct kevent_qos_h { uint64_t ident; int16_t filter; uint16_t flags; int32_t qos; uint64_t udata;
+                      uint32_t fflags, xflags; int64_t data; uint64_t ext[4]; };
+#define KQ_LIST_LEN 16
+extern int _pthread_workqueue_init_with_workloop(void (*)(uint64_t), void (*)(void **, int *),
+                                                 void (*)(uint64_t *, void **, int *), int, int);
+
+static uint64_t host_thread_priority(void)
 {
-    for (int i = 0; i < need; i++) {
-        pthread_t h; pthread_attr_t at;
+    uint64_t tsd;
+    __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tsd));
+    tsd &= ~7ULL;
+    return tsd ? ((uint64_t *)(uintptr_t)tsd)[4] : 0;       /* _PTHREAD_TSD_SLOT_PTHREAD_QOS_CLASS */
+}
+
+static void bridge_upcall(uint64_t *wlid, void **events, int *nevents)
+{
+    uint64_t pp = host_thread_priority();
+    uint32_t flags;
+    if (pp & 0x02000000) flags = 0x00040000 | 0x00200000 | 0x00100000;     /* the event manager */
+    else flags = wq_flags(pp);
+    flags |= 0x00080000;                                                     /* KEVENT */
+    if (wlid) flags |= 0x00400000;                                           /* WORKLOOP */
+    bool reuse = ts != NULL;
+    if (!reuse) {
+        ts = calloc(1, sizeof *ts);
+        ts->port = mach_thread_self();
+        ts->worker = ts->bridged = true;
         __atomic_add_fetch(&nthreads, 1, __ATOMIC_SEQ_CST);
-        if (pthread_create(&h, host_thread_attr(&at), wq_main, NULL)) die("cannot start a thread");
+        gil_lock();
+        register_thread();
+        new_engine();
+        mach_vm_address_t base = 0;
+        mach_vm_size_t size = UP(GPAGE + WQ_STACK + pthread_reg.pthsize, HPAGE);
+        if (mach_vm_allocate(mach_task_self(), &base, size, VM_FLAGS_ANYWHERE)) die("no memory for a thread");
+        owned_add(base, base + size);
+        gprot_set(base, size, PROT_READ | PROT_WRITE);
+        gprot_set(base, GPAGE, PROT_NONE);
+        ts->wq_stack = base + GPAGE;
+        ts->wq_self = base + GPAGE + WQ_STACK;
+        start_watchdog();
+        TRACE("kernel pool thread %#x joins\n", ts->port);
+    } else {
+        flags |= 0x00020000;                                                 /* REUSE */
+        gil_lock();
     }
-    if (need) start_watchdog();
+    int n = *nevents;
+    if (n < 0) n = 0;
+    if (n > KQ_LIST_LEN) n = KQ_LIST_LEN;
+    uint64_t list = (ts->wq_self - KQ_LIST_LEN * sizeof(struct kevent_qos_h)) & ~15ULL;
+    if (n) memcpy((void *)(uintptr_t)list, *events, n * sizeof(struct kevent_qos_h));
+    if (wlid) *(uint64_t *)(uintptr_t)(list - 8) = *wlid;
+    uint64_t top = list - 64;
+    TRACE("kernel pool thread %#x: %d events%s, flags %#x\n", ts->port, n, wlid ? " (workloop)" : "", flags);
+    enter_thread(pthread_reg.wqthread, ts->wq_self, ts->port, ts->wq_stack, list, flags, (uint64_t)n,
+                 entry_rsp(pthread_reg.wqthread, top), ts->wq_self + pthread_reg.tsd_offset);
+    run_guest(pthread_reg.wqthread);
+    int m = (int)ts->br_n;
+    if (m < 0) m = 0;
+    if (m > KQ_LIST_LEN) m = KQ_LIST_LEN;
+    if (m) memmove(*events, (void *)(uintptr_t)ts->br_list, m * sizeof(struct kevent_qos_h));
+    *nevents = m;
+    gil_unlock();
+}
+static void bridge_kevent(void **events, int *nevents) { bridge_upcall(NULL, events, nevents); }
+static void bridge_workloop(uint64_t *id, void **events, int *nevents) { bridge_upcall(id, events, nevents); }
+static void bridge_worker(uint64_t pp) { (void)pp; }      /* we never ask the kernel for plain threads */
+
+static void bridge_init(void)
+{
+    int r = _pthread_workqueue_init_with_workloop(bridge_worker, bridge_kevent, bridge_workloop, 0, 0);
+    if (r) fprintf(stderr, "hpv1-x86: the kernel's thread pool is not available (%d)\n", r);
 }
 
 static void wq_request(int n, uint64_t prio)  /* with the lock held */
@@ -991,10 +952,19 @@ static void wq_request(int n, uint64_t prio)  /* with the lock held */
         wq_queue[(wq_head + wq_count) % 1024] = prio;
         wq_count++;
     }
-    int need = wq_need_locked();
+    int need = wq_count - wq_idle - wq_starting;
+    if (need > 64 - wq_threads) need = 64 - wq_threads;
+    if (need < 0) need = 0;
+    wq_starting += need;
+    wq_threads += need;
     pthread_cond_broadcast(&wq_c);
     pthread_mutex_unlock(&wq_m);
-    wq_spawn(need);
+    for (int i = 0; i < need; i++) {
+        pthread_t h; pthread_attr_t at;
+        nthreads++;
+        if (pthread_create(&h, host_thread_attr(&at), wq_main, NULL)) die("cannot start a thread");
+    }
+    if (need) start_watchdog();
     TRACE("thread pool: %d requests (priority %#llx), %d new threads\n", n, (unsigned long long)prio, need);
 }
 
@@ -1404,7 +1374,7 @@ static void hook_syscall(uc_engine *u, void *user)
                 pthread_reg.tsd_offset = *(uint32_t *)(uintptr_t)(a[3] + 24);
                 pthread_reg.mts_offset = *(uint32_t *)(uintptr_t)(a[3] + 32);
             }
-            r0 = 0x4000005f;                    /* features: kevent thread pool, but no workloops */
+            r0 = 0x400000df;                    /* features: QoS, kevent thread pool, workloops */
             break;
         case 367:                               /* workq_open */
             break;
@@ -1416,40 +1386,29 @@ static void hook_syscall(uc_engine *u, void *user)
                 wq_request((int)a[2], a[3]);
                 break;
             case 0x04: case 0x40: case 0x100:   /* THREAD_RETURN, THREAD_KEVENT_RETURN, THREAD_WORKLOOP_RETURN */
-                if (!ts->worker) { err = true; r0 = EINVAL; break; }
-                if (a[0] == 0x40 && wq_kq >= 0) {
-                    /* apply the thread's changes (re-enabling its events); errors go back to it */
-                    if ((int)a[2] > 0) {
-                        uint64_t c[8] = { (uint64_t)wq_kq, a[1], a[2], a[1], a[2], 0, 0, 0x1 | 0x2 };  /* IMMEDIATE, ERROR_EVENTS */
-                        struct hostret hr = host_call(374, c);
-                        if (!hr.err && (int)hr.x0 > 0) { r0 = hr.x0; break; }
-                    }
-                    uint64_t list, top; uint32_t flags;
-                    if (kev_fetch(&list, &top, &flags) > 0) {
-                        enter_thread(pthread_reg.wqthread - 2, ts->wq_self, ts->port, ts->wq_stack, list,
-                                     flags | 0x00020000, 1, entry_rsp(pthread_reg.wqthread, top),
-                                     ts->wq_self + pthread_reg.tsd_offset);
-                        keep_regs = true;
-                        break;
-                    }
+                if (ts->bridged) {              /* back to the kernel's (arm64) thread with the changes */
+                    ts->br_list = a[1];
+                    ts->br_n = a[0] == 0x04 ? 0 : a[2];
+                    ts->br_done = true;
+                    uc_emu_stop(uc);
+                    keep_regs = true;
+                    break;
                 }
-                wq_take_work(true);
+                if (!ts->worker) { err = true; r0 = EINVAL; break; }
+                gil_unlock();
+                {
+                    uint64_t prio = wq_wait();
+                    gil_lock();
+                    /* back in at the pool's entry; the syscall instruction's length is added after us */
+                    enter_thread(pthread_reg.wqthread - 2, ts->wq_self, ts->port, ts->wq_stack, 0,
+                                 wq_flags(prio) | 0x00020000 /* REUSE */, 0,
+                                 entry_rsp(pthread_reg.wqthread, ts->wq_self), ts->wq_self + pthread_reg.tsd_offset);
+                }
                 keep_regs = true;
                 break;
             default:
                 err = true; r0 = ENOTSUP;
             }
-            break;
-        case 374:                               /* kevent_qos */
-            if ((int)a[0] == -1) {              /* the thread pool's kqueue: ours */
-                pthread_once(&wq_kq_once, wq_kq_init);
-                a[0] = (uint64_t)wq_kq;
-                a[7] &= ~0x220ULL;              /* WORKQ, WORKQ_MANAGER */
-            }
-            handled = false;
-            break;
-        case 375:                               /* kevent_id: workloops, which we don't offer */
-            err = true; r0 = ENOTSUP;
             break;
         case 360: {                             /* bsdthread_create */
             int64_t res = emu_bsdthread_create(a);
@@ -1610,6 +1569,7 @@ int main(int argc, char **argv)
 
     ts = calloc(1, sizeof *ts);
     ts->port = mach_thread_self();
+    bridge_init();
     gil_lock();
     register_thread();
     new_engine();
@@ -1708,6 +1668,7 @@ static void run_guest(uint64_t pc)
             sched_yield();
             gil_lock();
         }
+        if (ts->br_done) { ts->br_done = false; return; }
         if (err == UC_ERR_OK) { retry_addr = 1; continue; }
         if (had_pending && retry_addr != 1) continue;
         break;
