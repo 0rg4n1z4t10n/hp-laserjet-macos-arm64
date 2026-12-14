@@ -166,9 +166,10 @@ run_model() {
                 # before it come out.  So repeat the page: the copy is the one
                 # that hangs, and the filter is stopped once the real page has
                 # ended.  The raster is a 4-byte sync word, then the page.
-                tail -c +5 "$W/in.ras" > "$W/extra.ras"
-                cat "$W/extra.ras" >> "$W/in.ras"
-                rm -f "$W/extra.ras"
+                cp "$W/in.ras" "$W/hp-in.ras"
+                tail -c +5 "$W/in.ras" >> "$W/hp-in.ras"
+            else
+                cp "$W/in.ras" "$W/hp-in.ras"
             fi
             # HP's filter.  No printer is attached: give it no back channel
             # (fd 3, the CUPS back channel, is closed: with it open, the
@@ -185,7 +186,7 @@ run_model() {
             env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin PPD="$hp_ppd" DEVICE_URI=file:///dev/null \
                 CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
                 PRINTER=oracle TMPDIR="$W" LANG=en_US.UTF-8 \
-                "$hp_flt" 1 oracle oracle 1 "media=$media" "$W/in.ras" \
+                "$hp_flt" 1 oracle oracle 1 "media=$media" "$W/hp-in.ras" \
                 > "$W/hp.out" 2> "$d/hp-filter.log" < /dev/null 3>&- &
             hp_pid=$!
             if [ "$p" != all ]; then
@@ -221,12 +222,15 @@ run_model() {
                 # pick the decoder from the stream itself.
                 magic=$(LC_ALL=C grep -a -o -m1 -E 'JZJZ|,XQX' "$W/$who.out" | head -1)
                 wd=zjsdecode; [ "$magic" = ",XQX" ] && wd=xqxdecode
-                (cd "$W/dec" && perl -e 'alarm shift; exec @ARGV' 60 "$B/$wd" -d "$W/dec/$who" \
+                t1=$(date +%s)
+                (cd "$W/dec" && perl -e 'alarm shift; exec @ARGV' 300 "$B/$wd" -d "$W/dec/$who" \
                     < "$W/$who.out" > "$d/$who.decoded.txt" 2>&1) || echo "decoder exit $?" >> "$d/$who.decoded.txt"
+                echo "decoder time $(( $(date +%s) - t1 )) s" >> "$d/$who.decoded.txt"
                 if [ -n "${ORACLE_VERBOSE:-}" ]; then
                     echo "-- $who stream start ($(wc -c < "$W/$who.out" | tr -d ' ') bytes, magic '$magic'):"
                     xxd -l 320 "$W/$who.out"
-                    echo "-- $who decoded ($wd):"; head -45 "$d/$who.decoded.txt"
+                    echo "-- $who decoded ($wd):"; head -60 "$d/$who.decoded.txt"; echo ...
+                    tail -25 "$d/$who.decoded.txt"; ls -l "$W/dec"
                 fi
                 echo "$(wc -c < "$W/$who.out" | tr -d ' ') bytes, $wd" > "$d/$who.size"
             done
