@@ -37,6 +37,8 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <mach/mach_time.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -227,7 +229,26 @@ static bool may_replace(uint64_t start, uint64_t end)
 
 /* ---------- Unicorn ---------- */
 
-static uc_engine *uc;
+/*
+ * Each Intel thread runs on its own host thread with its own Unicorn engine.
+ * Only one runs Intel code at a time (a lock, like Python's), handed over at
+ * system calls that may wait and every 10 ms otherwise, so Intel code's
+ * atomic instructions stay atomic.
+ */
+struct tstate {
+    uc_engine *uc;
+    bool running, preempt, exiting, worker;
+    struct range pending[256];
+    int npending;
+    uint64_t retry_addr;
+    uint64_t wq_self, wq_stack;             /* a pool thread's pthread and stack bottom */
+    mach_port_t port;
+    struct tstate *next;
+};
+static __thread struct tstate *ts;
+static struct tstate *all_threads;
+static int nthreads = 1;
+#define uc (ts->uc)
 /* Older Intel programs (not PIE, no rebase information) must sit at the address they were
    linked for, usually 0x100000000. An arm64 process can't map anything below its own page
    zero (4 GB, and we link ours at 8 GB), so the Intel program's copy lives elsewhere in our
@@ -247,26 +268,35 @@ static uint8_t *commpage;               /* host buffer behind the Intel commpage
  * while it runs we only note the range and ask it to stop; the run loop in
  * main() forgets the noted ranges and carries on.
  */
-static bool running;
-static struct range pending[256];
-static int npending;
+#define running (ts->running)
+#define pending (ts->pending)
+#define npending (ts->npending)
 
 static void uc_forget_now(uint64_t start, uint64_t end);
 
+static void queue_forget(struct tstate *t, uint64_t start, uint64_t end)
+{
+    if (t->npending == 256) {            /* too many: forget everything noted, merged */
+        for (int i = 1; i < t->npending; i++) {
+            if (t->pending[i].start < t->pending[0].start) t->pending[0].start = t->pending[i].start;
+            if (t->pending[i].end > t->pending[0].end) t->pending[0].end = t->pending[i].end;
+        }
+        t->npending = 1;
+    }
+    t->pending[t->npending].start = start;
+    t->pending[t->npending].end = end;
+    t->npending++;
+}
+
+/* every thread's engine forgets; the others do it when they next hold the lock */
 static void uc_forget(uint64_t start, uint64_t end)
 {
-    if (!running) { uc_forget_now(start, end); return; }
-    if (npending == 256) {               /* too many: forget everything we noted, merged */
-        for (int i = 1; i < npending; i++) {
-            if (pending[i].start < pending[0].start) pending[0].start = pending[i].start;
-            if (pending[i].end > pending[0].end) pending[0].end = pending[i].end;
-        }
-        npending = 1;
+    for (struct tstate *t = all_threads; t; t = t->next) {
+        if (t != ts) { queue_forget(t, start, end); continue; }
+        if (!running) { uc_forget_now(start, end); continue; }
+        queue_forget(t, start, end);
+        uc_emu_stop(uc);
     }
-    pending[npending].start = start;
-    pending[npending].end = end;
-    npending++;
-    uc_emu_stop(uc);
 }
 
 static void uc_forget_now(uint64_t start, uint64_t end)
@@ -333,7 +363,7 @@ static bool map_on_fault(uint64_t addr, int access)
     return true;
 }
 
-static uint64_t retry_addr = 1;
+#define retry_addr (ts->retry_addr)
 
 static bool hook_fault(uc_engine *u, uc_mem_type type, uint64_t addr, int size, int64_t value, void *user)
 {
@@ -553,7 +583,78 @@ static void make_commpage(void)
     if (err) die("cannot map the commpage: %s", uc_strerror(err));
 }
 
+static void hook_syscall(uc_engine *u, void *user);
+static uint32_t hook_rdtsc(uc_engine *u, void *user);
+
+/* a Unicorn engine for the current thread, seeing the same memory as the others */
+static void new_engine(void)
+{
+    uc_err err = uc_open(UC_ARCH_X86, UC_MODE_64, &ts->uc);
+    if (err) die("Unicorn: %s", uc_strerror(err));
+    uc_ctl_set_cpu_model(uc, UC_CPU_X86_NEHALEM);
+    /* Nehalem has no XSAVE, so Unicorn leaves SSE switched off; switch it on as macOS does */
+    uint64_t cr4;
+    uc_reg_read(uc, UC_X86_REG_CR4, &cr4);
+    cr4 |= (1 << 9) | (1 << 10);                /* OSFXSR, OSXMMEXCPT */
+    uc_reg_write(uc, UC_X86_REG_CR4, &cr4);
+    if (commpage && (err = uc_mem_map_ptr(uc, COMMPAGE, HPAGE, UC_PROT_READ | UC_PROT_EXEC, commpage)))
+        die("cannot map the commpage: %s", uc_strerror(err));
+    if (win_host && (err = uc_mem_map_ptr(uc, win_lo, win_hi - win_lo, UC_PROT_ALL, (void *)(uintptr_t)win_host)))
+        die("cannot map the program's window: %s", uc_strerror(err));
+    uc_hook h1, h2, h3;
+    uc_hook_add(uc, &h1, UC_HOOK_INSN, (void *)hook_syscall, NULL, 1, 0, UC_X86_INS_SYSCALL);
+    uc_hook_add(uc, &h2, UC_HOOK_INSN, (void *)hook_rdtsc, NULL, 1, 0, UC_X86_INS_RDTSC);
+    uc_hook_add(uc, &h3, UC_HOOK_MEM_INVALID, (void *)hook_fault, NULL, 1, 0);
+    ts->retry_addr = 1;
+}
+
 static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+/* ---------- the lock: one Intel thread at a time ---------- */
+
+static pthread_mutex_t gil_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gil_c = PTHREAD_COND_INITIALIZER;
+static uint64_t gil_next, gil_serving, gil_since;
+static int gil_waiting;
+static struct tstate *gil_holder;
+
+static void gil_lock(void)
+{
+    pthread_mutex_lock(&gil_m);
+    uint64_t t = gil_next++;
+    gil_waiting++;
+    while (t != gil_serving) pthread_cond_wait(&gil_c, &gil_m);
+    gil_waiting--;
+    gil_holder = ts;
+    gil_since = now_ns();
+    pthread_mutex_unlock(&gil_m);
+    if (ts->npending && ts->running) uc_emu_stop(ts->uc);   /* another thread changed memory */
+}
+
+static void gil_unlock(void)
+{
+    pthread_mutex_lock(&gil_m);
+    gil_holder = NULL;
+    gil_serving++;
+    pthread_cond_broadcast(&gil_c);
+    pthread_mutex_unlock(&gil_m);
+}
+
+/* stop a thread that has held the lock for 10 ms while others wait */
+static void *watchdog(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        usleep(5000);
+        pthread_mutex_lock(&gil_m);
+        if (gil_waiting && gil_holder && now_ns() - gil_since > 10000000 && !gil_holder->preempt) {
+            gil_holder->preempt = true;
+            uc_emu_stop(gil_holder->uc);
+        }
+        pthread_mutex_unlock(&gil_m);
+    }
+    return NULL;
+}
 
 static uint32_t hook_rdtsc(uc_engine *u, void *user)
 {
@@ -596,13 +697,200 @@ static struct hostret host_call(long num, const uint64_t a[8])
 #define SC_UNIX 2
 #define SC_MDEP 3
 
-static struct { uint64_t threadstart, wqthread; } pthread_reg;
+static struct { uint64_t threadstart, wqthread, pthsize; uint32_t tsd_offset, mts_offset; } pthread_reg;
 
 struct sig { uint64_t handler, tramp, mask, flags; };
 static struct sig sigs[32];
 
-static uint64_t gs_base;
-static int warned_workq;
+static void run_guest(uint64_t pc);
+static void dump_state(const char *why);
+
+/* rsp for entering a thread at an entry point that starts "push rbp; mov rbp,rsp;
+   sub rsp,N; call ...": what makes the call's target see the stack as after a call */
+static uint64_t entry_rsp(uint64_t entry, uint64_t top)
+{
+    const uint8_t *c = (const uint8_t *)(uintptr_t)entry;
+    uint64_t sp = top & ~15ULL;
+    if (c[0] == 0x55 && c[1] == 0x48 && c[2] == 0x89 && c[3] == 0xe5 && c[4] == 0x48 && c[5] == 0x83 && c[6] == 0xec) {
+        if ((sp - 8 - c[7] - 8) % 16 != 8) sp -= 8;
+    }
+    return sp;
+}
+
+static void enter_thread(uint64_t rip, uint64_t rdi, uint64_t rsi, uint64_t rdx, uint64_t rcx,
+                         uint64_t r8, uint64_t r9, uint64_t rsp, uint64_t gs)
+{
+    uc_reg_write(uc, UC_X86_REG_RIP, &rip);
+    uc_reg_write(uc, UC_X86_REG_RDI, &rdi);
+    uc_reg_write(uc, UC_X86_REG_RSI, &rsi);
+    uc_reg_write(uc, UC_X86_REG_RDX, &rdx);
+    uc_reg_write(uc, UC_X86_REG_RCX, &rcx);
+    uc_reg_write(uc, UC_X86_REG_R8, &r8);
+    uc_reg_write(uc, UC_X86_REG_R9, &r9);
+    uc_reg_write(uc, UC_X86_REG_RSP, &rsp);
+    uc_reg_write(uc, UC_X86_REG_GS_BASE, &gs);
+}
+
+static pthread_attr_t *host_thread_attr(pthread_attr_t *at)
+{
+    pthread_attr_init(at);
+    pthread_attr_setdetachstate(at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(at, 8 << 20);
+    return at;
+}
+
+static void start_watchdog(void)
+{
+    static bool started;
+    if (started) return;
+    started = true;
+    pthread_t w; pthread_attr_t at;
+    if (pthread_create(&w, host_thread_attr(&at), watchdog, NULL)) die("cannot start a thread");
+}
+
+static void register_thread(void)       /* with the lock held */
+{
+    ts->next = all_threads;
+    all_threads = ts;
+}
+
+static void unregister_thread(void)     /* with the lock held */
+{
+    for (struct tstate **pp = &all_threads; *pp; pp = &(*pp)->next)
+        if (*pp == ts) { *pp = ts->next; break; }
+    nthreads--;
+}
+
+/* --- pthread_create: bsdthread_create(func, arg, stack, pthread, flags) --- */
+
+struct newthread {
+    uint64_t func, arg, stack, self, flags;
+    mach_port_t port;
+    pthread_mutex_t m; pthread_cond_t c; bool ready;
+};
+
+static void *bsdthread_main(void *p)
+{
+    struct newthread *nt = p;
+    ts = calloc(1, sizeof *ts);
+    ts->port = mach_thread_self();
+    uint64_t func = nt->func, arg = nt->arg, stack = nt->stack, self = nt->self, flags = nt->flags;
+    pthread_mutex_lock(&nt->m);
+    nt->port = ts->port;
+    nt->ready = true;
+    pthread_cond_signal(&nt->c);
+    pthread_mutex_unlock(&nt->m);       /* nt is gone after this */
+    gil_lock();
+    register_thread();
+    new_engine();
+    enter_thread(pthread_reg.threadstart, self, ts->port, func, arg, stack, flags,
+                 entry_rsp(pthread_reg.threadstart, stack), self + pthread_reg.tsd_offset);
+    TRACE("thread %#x starts\n", ts->port);
+    run_guest(pthread_reg.threadstart);
+    return NULL;
+}
+
+static int64_t emu_bsdthread_create(const uint64_t *a)
+{
+    if (!(a[4] & 0x01000000)) return -ENOTSUP;     /* PTHREAD_START_CUSTOM: the program made the stack */
+    struct newthread nt = { .func = a[0], .arg = a[1], .stack = a[2], .self = a[3], .flags = a[4] };
+    pthread_mutex_init(&nt.m, NULL);
+    pthread_cond_init(&nt.c, NULL);
+    pthread_t h; pthread_attr_t at;
+    nthreads++;
+    if (pthread_create(&h, host_thread_attr(&at), bsdthread_main, &nt)) { nthreads--; return -EAGAIN; }
+    pthread_mutex_lock(&nt.m);
+    while (!nt.ready) pthread_cond_wait(&nt.c, &nt.m);
+    pthread_mutex_unlock(&nt.m);
+    if (pthread_reg.mts_offset) *(uint32_t *)(uintptr_t)(a[3] + pthread_reg.mts_offset) = nt.port;
+    start_watchdog();
+    return (int64_t)a[3];
+}
+
+/* --- libdispatch's thread pool: workq_kernreturn(QUEUE_REQTHREADS) and friends --- */
+
+#define WQ_STACK (512 << 10)
+static pthread_mutex_t wq_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wq_c = PTHREAD_COND_INITIALIZER;
+static uint64_t wq_queue[1024];
+static int wq_head, wq_count, wq_idle, wq_starting, wq_threads;
+
+static uint32_t wq_flags(uint64_t prio)
+{
+    uint32_t qos = (uint32_t)__builtin_ffsll((long long)((prio >> 8) & 0x3fff));
+    if (!qos) qos = 4;
+    uint32_t f = 0x00040000 | 0x00200000 | qos;    /* NEWSPI, TSD_BASE_SET, the thread's QoS */
+    if (prio & 0x80000000) f |= 0x00010000;         /* OVERCOMMIT */
+    return f;
+}
+
+/* wait (without the lock) for work; returns the request's priority */
+static uint64_t wq_wait(void)
+{
+    pthread_mutex_lock(&wq_m);
+    wq_idle++;
+    while (wq_count == 0) pthread_cond_wait(&wq_c, &wq_m);
+    wq_idle--;
+    uint64_t prio = wq_queue[wq_head];
+    wq_head = (wq_head + 1) % 1024;
+    wq_count--;
+    pthread_mutex_unlock(&wq_m);
+    return prio;
+}
+
+static void *wq_main(void *p)
+{
+    (void)p;
+    ts = calloc(1, sizeof *ts);
+    ts->port = mach_thread_self();
+    ts->worker = true;
+    pthread_mutex_lock(&wq_m);
+    wq_starting--;
+    pthread_mutex_unlock(&wq_m);
+    uint64_t prio = wq_wait();
+    gil_lock();
+    register_thread();
+    new_engine();
+    /* the kernel's layout: guard page, stack, then the pthread structure */
+    mach_vm_address_t base = 0;
+    mach_vm_size_t size = UP(GPAGE + WQ_STACK + pthread_reg.pthsize, HPAGE);
+    if (mach_vm_allocate(mach_task_self(), &base, size, VM_FLAGS_ANYWHERE)) die("no memory for a thread");
+    owned_add(base, base + size);
+    gprot_set(base, size, PROT_READ | PROT_WRITE);
+    gprot_set(base, GPAGE, PROT_NONE);
+    ts->wq_stack = base + GPAGE;
+    ts->wq_self = base + GPAGE + WQ_STACK;
+    enter_thread(pthread_reg.wqthread, ts->wq_self, ts->port, ts->wq_stack, 0, wq_flags(prio), 0,
+                 entry_rsp(pthread_reg.wqthread, ts->wq_self), ts->wq_self + pthread_reg.tsd_offset);
+    TRACE("pool thread %#x starts\n", ts->port);
+    run_guest(pthread_reg.wqthread);
+    return NULL;
+}
+
+static void wq_request(int n, uint64_t prio)  /* with the lock held */
+{
+    if (!pthread_reg.wqthread || n <= 0) return;
+    pthread_mutex_lock(&wq_m);
+    for (int i = 0; i < n && wq_count < 1024; i++) {
+        wq_queue[(wq_head + wq_count) % 1024] = prio;
+        wq_count++;
+    }
+    int need = wq_count - wq_idle - wq_starting;
+    if (need > 64 - wq_threads) need = 64 - wq_threads;
+    if (need < 0) need = 0;
+    wq_starting += need;
+    wq_threads += need;
+    pthread_cond_broadcast(&wq_c);
+    pthread_mutex_unlock(&wq_m);
+    for (int i = 0; i < need; i++) {
+        pthread_t h; pthread_attr_t at;
+        nthreads++;
+        if (pthread_create(&h, host_thread_attr(&at), wq_main, NULL)) die("cannot start a thread");
+    }
+    if (need) start_watchdog();
+    TRACE("thread pool: %d requests (priority %#llx), %d new threads\n", n, (unsigned long long)prio, need);
+}
+
 
 static bool str_eq(uint64_t gaddr, const char *s) { return gaddr && strcmp((const char *)(uintptr_t)gaddr, s) == 0; }
 
@@ -830,11 +1118,11 @@ static void hook_syscall(uc_engine *u, void *user)
     }
     bool err = false;
     bool handled = true;
+    bool keep_regs = false;
 
     if (cls == SC_MDEP) {
         if (num == 3) {                         /* thread_fast_set_cthread_self */
-            gs_base = a[0];
-            uc_reg_write(u, UC_X86_REG_GS_BASE, &gs_base);
+            uc_reg_write(u, UC_X86_REG_GS_BASE, &a[0]);
             r0 = 0x0f;                          /* a user-mode selector, as the kernel returns */
         } else {
             err = true; r0 = ENOTSUP;
@@ -905,7 +1193,7 @@ static void hook_syscall(uc_engine *u, void *user)
         default:
             handled = false;
         }
-        if (!handled) r0 = host_call(-num, a).x0;
+        if (!handled) { gil_unlock(); r0 = host_call(-num, a).x0; gil_lock(); }
         TRACE("mach %s(%#llx, %#llx, %#llx, %#llx) = %#llx\n", mach_name(num), (unsigned long long)a[0],
               (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)r0);
     } else if (cls == SC_UNIX) {
@@ -1004,6 +1292,11 @@ static void hook_syscall(uc_engine *u, void *user)
         case 366:                               /* bsdthread_register */
             pthread_reg.threadstart = a[0];
             pthread_reg.wqthread = a[1];
+            pthread_reg.pthsize = a[2];
+            if (a[3] && a[4] >= 36) {           /* struct _pthread_registration_data (packed) */
+                pthread_reg.tsd_offset = *(uint32_t *)(uintptr_t)(a[3] + 24);
+                pthread_reg.mts_offset = *(uint32_t *)(uintptr_t)(a[3] + 32);
+            }
             r0 = 0x4000009f;                    /* the features the kernel reports */
             break;
         case 367:                               /* workq_open */
@@ -1012,17 +1305,43 @@ static void hook_syscall(uc_engine *u, void *user)
             switch (a[0]) {
             case 0x10: case 0x80: case 0x200: case 0x400:
                 break;                          /* NEWSPISUPP, SET_EVENT_MANAGER_PRIORITY, SHOULD_NARROW (no), SETUP_DISPATCH */
-            case 0x20: case 0x30:               /* QUEUE_REQTHREADS(2): work for a thread pool */
-                if (!warned_workq++)
-                    fprintf(stderr, "hpv1-x86: the program queued work for a thread pool, which isn't run yet\n");
+            case 0x20: case 0x30:               /* QUEUE_REQTHREADS(2)(item, count, priority) */
+                wq_request((int)a[2], a[3]);
+                break;
+            case 0x04: case 0x40: case 0x100:   /* THREAD_RETURN, THREAD_KEVENT_RETURN, THREAD_WORKLOOP_RETURN */
+                if (!ts->worker) { err = true; r0 = EINVAL; break; }
+                gil_unlock();
+                {
+                    uint64_t prio = wq_wait();
+                    gil_lock();
+                    /* back in at the pool's entry; the syscall instruction's length is added after us */
+                    enter_thread(pthread_reg.wqthread - 2, ts->wq_self, ts->port, ts->wq_stack, 0,
+                                 wq_flags(prio) | 0x00020000 /* REUSE */, 0,
+                                 entry_rsp(pthread_reg.wqthread, ts->wq_self), ts->wq_self + pthread_reg.tsd_offset);
+                }
+                keep_regs = true;
                 break;
             default:
                 err = true; r0 = ENOTSUP;
             }
             break;
-        case 360:                               /* bsdthread_create: not yet */
-            fprintf(stderr, "hpv1-x86: the program wants a second thread (%s), which isn't supported yet\n", unix_name(num));
-            err = true; r0 = ENOTSUP;
+        case 360: {                             /* bsdthread_create */
+            int64_t res = emu_bsdthread_create(a);
+            if (res < 0) { err = true; r0 = (uint64_t)-res; } else r0 = (uint64_t)res;
+            break;
+        }
+        case 361:                               /* bsdthread_terminate(stack, size, port, semaphore) */
+            if (a[1] && may_replace(a[0], a[0] + a[1])) {
+                mach_vm_deallocate(mach_task_self(), a[0], a[1]);
+                owned_remove(UP(a[0], HPAGE), DOWN(a[0] + a[1], HPAGE));
+                gprot_set(a[0], a[1], 0);
+                uc_forget(a[0], a[0] + a[1]);
+            }
+            if (a[2]) mach_port_deallocate(mach_task_self(), (mach_port_t)a[2]);
+            if (a[3]) semaphore_signal((semaphore_t)a[3]);
+            ts->exiting = true;
+            uc_emu_stop(uc);
+            keep_regs = true;
             break;
         case 2: case 66: case 59: case 244:     /* fork, vfork, execve, posix_spawn: not yet */
             fprintf(stderr, "hpv1-x86: the program wants to start another program (%s), which isn't supported yet\n", unix_name(num));
@@ -1035,7 +1354,9 @@ static void hook_syscall(uc_engine *u, void *user)
             handled = false;
         }
         if (!handled) {
+            gil_unlock();
             struct hostret hr = host_call(num, a);
+            gil_lock();
             r0 = hr.x0; r1 = hr.x1; err = hr.err;
         }
         if (trace) {
@@ -1062,6 +1383,7 @@ static void hook_syscall(uc_engine *u, void *user)
         err = true; r0 = ENOSYS;
     }
     (void)str_eq;
+    if (keep_regs) return;
 
     uint64_t rflags;
     uc_reg_read(u, UC_X86_REG_RFLAGS, &rflags);
@@ -1160,14 +1482,11 @@ int main(int argc, char **argv)
     char exe[PATH_MAX];
     if (!realpath(argv[argi], exe)) die("%s: %s", argv[argi], strerror(errno));
 
-    uc_err err = uc_open(UC_ARCH_X86, UC_MODE_64, &uc);
-    if (err) die("Unicorn: %s", uc_strerror(err));
-    uc_ctl_set_cpu_model(uc, UC_CPU_X86_NEHALEM);
-    /* Nehalem has no XSAVE, so Unicorn leaves SSE switched off; switch it on as macOS does */
-    uint64_t cr4;
-    uc_reg_read(uc, UC_X86_REG_CR4, &cr4);
-    cr4 |= (1 << 9) | (1 << 10);                /* OSFXSR, OSXMMEXCPT */
-    uc_reg_write(uc, UC_X86_REG_CR4, &cr4);
+    ts = calloc(1, sizeof *ts);
+    ts->port = mach_thread_self();
+    gil_lock();
+    register_thread();
+    new_engine();
 
     struct image main_im = load_image(exe, true);
     struct image dyld_im = load_image("/usr/lib/dyld", false);
@@ -1227,27 +1546,50 @@ int main(int argc, char **argv)
     for (int i = 0; i <= ge; i++) w[k++] = genv[i];
     for (int i = 0; i <= ga; i++) w[k++] = gapple[i];
 
-    uc_hook h1, h2, h3;
-    uc_hook_add(uc, &h1, UC_HOOK_INSN, (void *)hook_syscall, NULL, 1, 0, UC_X86_INS_SYSCALL);
-    uc_hook_add(uc, &h2, UC_HOOK_INSN, (void *)hook_rdtsc, NULL, 1, 0, UC_X86_INS_RDTSC);
-    uc_hook_add(uc, &h3, UC_HOOK_MEM_INVALID, (void *)hook_fault, NULL, 1, 0);
     uc_reg_write(uc, UC_X86_REG_RSP, &sp);
     TRACE("starting dyld at %#llx, stack %#llx\n", (unsigned long long)dyld_im.entry, (unsigned long long)sp);
+    run_guest(dyld_im.entry);
+    return 126;
+}
 
-    uint64_t pc = dyld_im.entry;
+/* run this thread's Intel code until it ends; a fault ends the whole program */
+static void run_guest(uint64_t pc)
+{
+    uc_err err;
     for (;;) {
+        for (int i = 0; i < npending; i++) uc_forget_now(pending[i].start, pending[i].end);
+        npending = 0;
         running = true;
         err = uc_emu_start(uc, pc, 0, 0, 0);
         running = false;
         uc_reg_read(uc, UC_X86_REG_RIP, &pc);
-        if (npending == 0) break;
+        bool had_pending = npending > 0;
         for (int i = 0; i < npending; i++) uc_forget_now(pending[i].start, pending[i].end);
         npending = 0;
-        if (err != UC_ERR_OK && retry_addr == 1) break;
-        if (err == UC_ERR_OK) retry_addr = 1;
+        if (ts->exiting) {
+            TRACE("thread %#x ends\n", ts->port);
+            unregister_thread();
+            uc_engine *e = uc;
+            gil_unlock();
+            uc_close(e);
+            mach_port_deallocate(mach_task_self(), ts->port);
+            free(ts);
+            pthread_exit(NULL);
+        }
+        if (ts->preempt) {
+            ts->preempt = false;
+            gil_unlock();
+            sched_yield();
+            gil_lock();
+        }
+        if (err == UC_ERR_OK) { retry_addr = 1; continue; }
+        if (had_pending && retry_addr != 1) continue;
+        break;
     }
     char why[128];
     snprintf(why, sizeof why, "the Intel code stopped: %s", uc_strerror(err));
     dump_state(why);
-    return 126;
+    fflush(stderr);
+    _exit(126);
 }
+

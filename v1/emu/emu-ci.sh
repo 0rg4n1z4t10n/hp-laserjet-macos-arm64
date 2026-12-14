@@ -58,7 +58,7 @@ if [ -n "${HP_DMG:-}" ]; then
     sudo chown -R root:wheel /Library/Printers/hp && sudo chmod -R go-w /Library/Printers/hp
     # HP's printer file for the P1102w, to make a page for its filter
     for f in "$P"/Library/Printers/PPDs/Contents/Resources/*.gz; do
-        if gzip -dc "$f" | grep -q '^\*ModelName:.*P1102w' && gzip -dc "$f" | grep -q rastertozjs; then
+        if gzip -dc "$f" | grep -q 'P1102w' && gzip -dc "$f" | grep -q rastertozjs; then
             gzip -dc "$f" > "$B/p1102w.ppd"; echo "P1102w printer file: $(basename "$f")"; break
         fi
     done
