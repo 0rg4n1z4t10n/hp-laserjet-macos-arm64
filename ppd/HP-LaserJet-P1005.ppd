@@ -26,6 +26,7 @@
 *cupsFilter: "application/vnd.cups-raster 0 /Library/Printers/hpjbig/filter/rastertohpjbig"
 *hpjbigProtocol: "xqx"
 *hpjbigFirmware: "sihpP1005.dl"
+*hpjbigHalftone: "p1005"
 
 *OpenUI *ColorModel/Color Mode: PickOne
 *OrderDependency: 10 AnySetup *ColorModel
@@ -142,7 +143,8 @@
 
 *OpenUI *HPHalftone/Halftoning: PickOne
 *OrderDependency: 62 AnySetup *HPHalftone
-*DefaultHPHalftone: Diffusion
+*DefaultHPHalftone: HP
+*HPHalftone HP/Standard (like the HP driver): ""
 *HPHalftone Diffusion/Smooth (photos and grays): ""
 *HPHalftone Threshold/Sharp (text only): ""
 *CloseUI: *HPHalftone

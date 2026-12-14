@@ -3,6 +3,8 @@
 // src/rastertohpjbig.c; the C filter is the reference and the CI compares
 // the two byte for byte.
 
+import Foundation
+
 // MARK: paper sizes
 
 public struct Paper {
@@ -78,11 +80,12 @@ func atoi(_ s: String) -> Int {
 
 extension JobSettings {
     /// Applies the options the way load_settings() does.
-    /// - protocolAttr, firmwareAttr: the PPD's *hpjbigProtocol and
-    ///   *hpjbigFirmware values.
+    /// - protocolAttr, firmwareAttr, halftoneAttr: the PPD's
+    ///   *hpjbigProtocol, *hpjbigFirmware and *hpjbigHalftone values.
     /// - jobOption: a job option only (cupsGetOption).
     /// - option: a job option, else the PPD's marked choice.
     public mutating func load(protocolAttr: String?, firmwareAttr: String?,
+                              halftoneAttr: String? = nil,
                               jobOption: (String) -> String?,
                               option: (String) -> String?) {
         if let a = protocolAttr, let p = PrinterLanguage(name: a) {
@@ -90,6 +93,12 @@ extension JobSettings {
         }
         if let f = firmwareAttr {
             firmwareName = String(decoding: Array(f.utf8).prefix(63), as: UTF8.self)
+        }
+        if let t = halftoneAttr {
+            halftoneName = String(decoding: Array(t.utf8).prefix(15), as: UTF8.self)
+        }
+        if let t = jobOption("hpjbig-halftone") {
+            halftoneName = String(decoding: Array(t.utf8).prefix(15), as: UTF8.self)
         }
         if let v = jobOption("hpjbig-protocol") {
             switch v.lowercased() {
@@ -125,7 +134,11 @@ extension JobSettings {
             sendFirmware = v.lowercased() != "never"
         }
         if let v = option("HPHalftone") {
-            thresholdHalftone = v.lowercased() == "threshold"
+            switch v.lowercased() {
+            case "threshold": halftone = .threshold
+            case "diffusion": halftone = .diffusion
+            default: halftone = .hp
+            }
         }
     }
 }
@@ -231,25 +244,70 @@ public func rowToInk(_ h: RasterPageInfo, _ row: [UInt8], into ink: inout [UInt8
 
 // MARK: halftoning
 
-/// Serpentine Floyd-Steinberg on the 1200x600 output grid.  Pure black and
-/// white input stays exact, so text and lines remain crisp.
+/// By default HP's own ordered dither for the model (tables measured from
+/// HP's filters, see data/hp-halftone.txt), laid on the sheet from its
+/// corner; otherwise serpentine Floyd-Steinberg on the 1200x600 output
+/// grid, or a plain threshold.  Pure black and white input stays exact, so
+/// text and lines remain crisp.
 public struct Ditherer {
     let width: Int
     let threshold: Bool
+    let table: HalftoneTable?
+    let ulx: Int, uly: Int  // sheet position of the image's corner (dots)
     var errCur: [Int]       // width + 2 entries; index x + 1 is column x
     var errNext: [Int]
     var row = 0
 
-    public init(width: Int, threshold: Bool) {
+    public init(width: Int, threshold: Bool, table: HalftoneTable? = nil, ulx: Int = 0, uly: Int = 0) {
         self.width = width
         self.threshold = threshold
+        self.table = table
+        self.ulx = ulx
+        self.uly = uly
         errCur = [Int](repeating: 0, count: width + 2)
         errNext = errCur
+    }
+
+    /// HP's ordered dither.  Each 600 dpi cell (2 dots, ulx is even) gets a
+    /// 2-bit value, the number of its thresholds at or below the cell's ink;
+    /// the left dot is the high bit.  A cell whose two dots are both pure
+    /// black or white keeps them as they are.
+    mutating func ditherRowHP(_ t: HalftoneTable, _ ink: [UInt8], into out: inout [UInt8], at offset: Int) {
+        let rowBase = ((row + uly) % t.height) * t.width * 3
+        var cell = (ulx / 2) % t.width
+        var x = 0
+        while x + 1 < width {
+            let a = Int(ink[x]), b = Int(ink[x + 1])
+            let left: Bool, right: Bool
+            if (a == 0 || a == 255) && (b == 0 || b == 255) {
+                left = a == 255
+                right = b == 255
+            } else {
+                let m = (a + b + 1) >> 1
+                let i = rowBase + cell * 3
+                var v = 0
+                if m >= Int(t.thresholds[i]) { v += 1 }
+                if m >= Int(t.thresholds[i + 1]) { v += 1 }
+                if m >= Int(t.thresholds[i + 2]) { v += 1 }
+                left = (v >> 1) != 0
+                right = (v & 1) != 0
+            }
+            if left { out[offset + (x >> 3)] |= UInt8(0x80 >> (x & 7)) }
+            if right { out[offset + ((x + 1) >> 3)] |= UInt8(0x80 >> ((x + 1) & 7)) }
+            cell += 1
+            if cell == t.width { cell = 0 }
+            x += 2
+        }
+        row += 1
     }
 
     /// `ink` has `width` entries; sets bits in `out` starting at byte
     /// `offset` (packed, MSB first, 1 = black).
     public mutating func ditherRow(_ ink: [UInt8], into out: inout [UInt8], at offset: Int) {
+        if let t = table {
+            ditherRowHP(t, ink, into: &out, at: offset)
+            return
+        }
         let w = width
         let dir = (row & 1) != 0 ? -1 : 1
         for i in 0..<errNext.count { errNext[i] = 0 }
@@ -353,7 +411,16 @@ public func renderPage(_ h: RasterPageInfo, settings: JobSettings, pageNumber: I
         xmap[x] = (ix < 0 || ix >= inW) ? inW : ix
     }
 
-    var d = Ditherer(width: fillW, threshold: settings.thresholdHalftone)
+    var table: HalftoneTable? = nil
+    if settings.halftone == .hp && !settings.halftoneName.isEmpty {
+        table = HalftoneTable.named(settings.halftoneName)
+        if table == nil {
+            FileHandle.standardError.write(Data(
+                "WARNING: Unknown halftone \"\(settings.halftoneName)\"; using diffusion\n".utf8))
+        }
+    }
+    var d = Ditherer(width: fillW, threshold: settings.halftone == .threshold,
+                     table: table, ulx: ulx, uly: uly)
     var inY = 0
     var haveRow = false
     var curSrc = -1

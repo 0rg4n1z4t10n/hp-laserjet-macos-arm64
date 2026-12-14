@@ -101,9 +101,12 @@ def main():
         expect("blank strip left of frame", pg.ink(13, 100, 16, 700), 0.0, 0.01)
         expect("frame line", pg.ink(16.5, 100, 19.5, 700), 0.05, 0.6)
         expect("checkerboard", pg.ink(301, 121, 443, 263), 0.35, 0.65)
-        ramp = [pg.ink(74 + 40 * i, 524, 106 + 40 * i, 588) for i in range(11)]
+        # Grays are sampled every 7th dot, a step that shares no factor
+        # with the size of HP's halftone tiles, so the samples don't alias.
+        # HP's halftone prints a 50% gray at about a third coverage.
+        ramp = [pg.ink(74 + 40 * i, 524, 106 + 40 * i, 588, step=7) for i in range(11)]
         expect("gray ramp 0%", ramp[0], 0.0, 0.03)
-        expect("gray ramp 50%", ramp[5], 0.30, 0.70)
+        expect("gray ramp 50%", ramp[5], 0.25, 0.70)
         expect("gray ramp 100%", ramp[10], 0.97, 1.0)
         mono = all(ramp[i + 1] >= ramp[i] - 0.02 for i in range(10))
         print("  gray ramp steps %s  %s"
@@ -112,7 +115,7 @@ def main():
             failures.append("gray ramp order")
         expect("title text", pg.ink(72, 700, 330, 720), 0.10, 0.70)
     elif pageno == 2:
-        expect("50% gray box", pg.ink(80, 308, 532, 492), 0.35, 0.65)
+        expect("50% gray box", pg.ink(80, 308, 532, 492, step=7), 0.25, 0.65)
         expect("blank area", pg.ink(72, 100, 540, 280), 0.0, 0.01)
         expect("heading text", pg.ink(72, 600, 260, 640), 0.10, 0.80)
     else:

@@ -56,6 +56,7 @@ OPTS=(
     "HPEconoMode=True HPDensity=5"
     "HPDensity=1 MediaType=Heavy InputSlot=Manual"
     "HPHalftone=Threshold MediaType=Envelope"
+    "HPHalftone=Diffusion"
 )
 run_filter() {   # bin ppd opts raster out
     HPJBIG_ASSUME_FIRMWARE=1 HPJBIG_FIXED_DATETIME=20260101000000 PPD=$2 \

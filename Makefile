@@ -22,7 +22,7 @@ all: $(BUILD)/rastertohpjbig $(BUILD)/arm2hpdl $(BUILD)/hpjbig-wifi
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/rastertohpjbig: src/rastertohpjbig.c $(JBIG) | $(BUILD)
+$(BUILD)/rastertohpjbig: src/rastertohpjbig.c src/hp-halftone.h $(JBIG) | $(BUILD)
 	$(CC) $(ARCHFLAGS) $(CFLAGS) -DHPJBIG_VERSION='"$(VERSION)"' -Ithird_party/jbigkit -o $@ src/rastertohpjbig.c $(JBIG) $(LIBS)
 
 $(BUILD)/arm2hpdl: $(TOOLS)/arm2hpdl.c | $(BUILD)

@@ -50,6 +50,7 @@
 #include <unistd.h>
 
 #include "jbig.h"
+#include "hp-halftone.h"
 
 #ifndef HPJBIG_VERSION
 #define HPJBIG_VERSION "dev"
@@ -121,11 +122,14 @@ typedef struct {
     int  source;        /* DMBIN code */
     int  firmware;      /* 0=never, 1=auto */
     char firmware_name[64];
-    int  dither;        /* 0=error diffusion, 1=threshold */
+    int  dither;        /* DITHER_HP, DITHER_DIFFUSION or DITHER_THRESHOLD */
+    char halftone_name[16];   /* the PPD's *hpjbigHalftone */
 } settings_t;
 
+enum { DITHER_HP, DITHER_DIFFUSION, DITHER_THRESHOLD };
+
 static settings_t S = {
-    PROTO_ZJS, 3, 0, 1, 7, 1, "", 0
+    PROTO_ZJS, 3, 0, 1, 7, 1, "", DITHER_HP, ""
 };
 
 static int Verbose = 0;
@@ -398,7 +402,12 @@ load_settings(ppd_file_t *ppd, int num_options, cups_option_t *options)
         a = ppdFindAttr(ppd, "hpjbigFirmware", NULL);
         if (a && a->value)
             snprintf(S.firmware_name, sizeof(S.firmware_name), "%s", a->value);
+        a = ppdFindAttr(ppd, "hpjbigHalftone", NULL);
+        if (a && a->value)
+            snprintf(S.halftone_name, sizeof(S.halftone_name), "%s", a->value);
     }
+    if ((v = cupsGetOption("hpjbig-halftone", num_options, options)))
+        snprintf(S.halftone_name, sizeof(S.halftone_name), "%s", v);
     if ((v = cupsGetOption("hpjbig-protocol", num_options, options))) {
         S.protocol = !strcasecmp(v, "xqx")  ? PROTO_XQX :
                      !strcasecmp(v, "zjs1") ? PROTO_ZJS1 : PROTO_ZJS;
@@ -438,7 +447,8 @@ load_settings(ppd_file_t *ppd, int num_options, cups_option_t *options)
         S.firmware = strcasecmp(v, "Never") != 0;
 
     if ((v = opt_value(ppd, num_options, options, "HPHalftone")))
-        S.dither = !strcasecmp(v, "Threshold");
+        S.dither = !strcasecmp(v, "Threshold") ? DITHER_THRESHOLD :
+                   !strcasecmp(v, "Diffusion") ? DITHER_DIFFUSION : DITHER_HP;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -747,8 +757,11 @@ row_to_ink(const cups_page_header2_t *h, const unsigned char *in,
 }
 
 /* ------------------------------------------------------------------------ */
-/* Halftoning: serpentine Floyd-Steinberg on the 1200x600 output grid.      */
-/* Pure black/white input stays exact, so text and lines remain crisp.      */
+/* Halftoning.  By default, HP's own ordered dither for the model (tables   */
+/* in hp-halftone.h, measured from HP's filters), laid on the sheet from    */
+/* its corner; otherwise serpentine Floyd-Steinberg on the 1200x600 grid,   */
+/* or a plain threshold.  Pure black/white input stays exact, so text and   */
+/* lines remain crisp.                                                      */
 /* ------------------------------------------------------------------------ */
 
 typedef struct {
@@ -756,17 +769,70 @@ typedef struct {
     int *err_cur;     /* w + 2 entries */
     int *err_next;
     int row;
+    const halftone_t *ht;   /* HP's table, or NULL */
+    int ulx, uly;           /* sheet position of the image's corner (dots) */
 } dither_t;
 
+static const halftone_t *
+find_halftone(const char *name)
+{
+    for (size_t i = 0; i < NHALFTONES; i++)
+        if (!strcmp(Halftones[i].name, name))
+            return &Halftones[i];
+    return NULL;
+}
+
 static void
-dither_init(dither_t *d, int w)
+dither_init(dither_t *d, int w, int ulx, int uly)
 {
     d->w = w;
     d->err_cur = calloc(w + 2, sizeof(int));
     d->err_next = calloc(w + 2, sizeof(int));
     d->row = 0;
+    d->ht = NULL;
+    d->ulx = ulx;
+    d->uly = uly;
     if (!d->err_cur || !d->err_next)
         die("Out of memory");
+    if (S.dither == DITHER_HP) {
+        if (S.halftone_name[0] && !(d->ht = find_halftone(S.halftone_name)))
+            msg("WARNING", "Unknown halftone \"%s\"; using diffusion",
+                S.halftone_name);
+    }
+}
+
+/* HP's ordered dither.  Each 600 dpi cell (2 dots, ulx is even) gets a
+   2-bit value, the number of its thresholds at or below the cell's ink;
+   the left dot is the high bit.  A cell whose two dots are both pure black
+   or white keeps them as they are. */
+static void
+dither_row_hp(dither_t *d, const unsigned char *ink, unsigned char *out)
+{
+    const halftone_t *ht = d->ht;
+    const unsigned char *trow = ht->t + (size_t)((d->row + d->uly) % ht->h) * ht->w * 3;
+    int cell = (d->ulx / 2) % ht->w;
+
+    for (int x = 0; x + 1 < d->w; x += 2) {
+        int a = ink[x], b = ink[x + 1];
+        int left, right;
+        if ((a == 0 || a == 255) && (b == 0 || b == 255)) {
+            left = a == 255;
+            right = b == 255;
+        } else {
+            int m = (a + b + 1) >> 1;
+            const unsigned char *t = trow + cell * 3;
+            int v = (m >= t[0]) + (m >= t[1]) + (m >= t[2]);
+            left = v >> 1;
+            right = v & 1;
+        }
+        if (left)
+            out[x >> 3] |= 0x80 >> (x & 7);
+        if (right)
+            out[(x + 1) >> 3] |= 0x80 >> ((x + 1) & 7);
+        if (++cell == ht->w)
+            cell = 0;
+    }
+    d->row++;
 }
 
 static void
@@ -783,12 +849,16 @@ dither_row(dither_t *d, const unsigned char *ink, unsigned char *out)
     int w = d->w, x, dir = (d->row & 1) ? -1 : 1;
     int *cur = d->err_cur + 1, *nxt = d->err_next + 1;
 
+    if (d->ht) {
+        dither_row_hp(d, ink, out);
+        return;
+    }
     memset(d->err_next, 0, (w + 2) * sizeof(int));
     for (int i = 0; i < w; i++) {
         x = dir > 0 ? i : w - 1 - i;
         int v = ink[x];
         int on;
-        if (S.dither || v == 0 || v == 255) {
+        if (S.dither == DITHER_THRESHOLD || v == 0 || v == 255) {
             on = v >= 128;
         } else {
             int val = v + cur[x] / 16;
@@ -901,7 +971,7 @@ process_page(cups_raster_t *ras, cups_page_header2_t *h, int pageno)
     }
 
     dither_t d;
-    dither_init(&d, fill_w);
+    dither_init(&d, fill_w, ulx, uly);
 
     unsigned in_y = 0;
     int have_row = 0;

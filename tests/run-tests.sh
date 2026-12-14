@@ -173,6 +173,10 @@ EOF
 fi
 
 # ----------------------------------------------------------------- PPDs
+# The halftone tables in C and Swift match data/hp-halftone.txt.
+if $PY scripts/gen-halftone.py --check; then pass "halftone tables are up to date"
+else fail "halftone tables are out of date"; fi
+
 if command -v cupstestppd >/dev/null; then
     bad=0
     for f in ppd/*.ppd; do

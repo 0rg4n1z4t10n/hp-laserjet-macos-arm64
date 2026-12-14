@@ -73,6 +73,32 @@ MODELS = [
               "1218nf", "1218nfs", "1218nfg", "1219nf", "1219nfs", "1219nfg"]
 ]
 
+# HP's halftone for each model (a table in data/hp-halftone.txt, measured
+# from HP's own filter for that model's family).  First match wins.
+HALFTONES = [
+    ("HP-LaserJet-Pro-P11", "p1102w"),
+    ("HP-LaserJet-Pro-P15", "p1606dn"),
+    ("HP-LaserJet-Pro-P16", "p1606dn"),
+    ("HP-LaserJet-1022", "1022"),
+    ("HP-LaserJet-M1319", "m1319f"),
+    ("HP-LaserJet-P2035", "p2035"),
+    ("HP-LaserJet-P100", "p1005"),
+    ("HP-LaserJet-P1505", "p1505"),
+    ("HP-LaserJet-M1005", "m1005"),
+    ("HP-LaserJet-M1120", "m1120"),
+    ("HP-LaserJet-P2014", "p2014"),
+    ("HP-LaserJet-Pro-M11", "p1102w"),
+    ("HP-LaserJet-Pro-M12", "p1102w"),
+]
+
+
+def halftone_for(stem):
+    for prefix, table in HALFTONES:
+        if stem.startswith(prefix):
+            return table
+    sys.exit("no halftone for %s" % stem)
+
+
 # name, label, width pt, height pt
 PAPERS = [
     ("Letter", "US Letter", 612, 792),
@@ -137,6 +163,7 @@ def ppd_text(stem, model, mdls, cmd, proto, firmware, version):
     a('*hpjbigProtocol: "%s"' % proto)
     if firmware:
         a('*hpjbigFirmware: "%s"' % firmware)
+    a('*hpjbigHalftone: "%s"' % halftone_for(stem))
     a('')
     a('*OpenUI *ColorModel/Color Mode: PickOne')
     a('*OrderDependency: 10 AnySetup *ColorModel')
@@ -207,7 +234,8 @@ def ppd_text(stem, model, mdls, cmd, proto, firmware, version):
     a('')
     a('*OpenUI *HPHalftone/Halftoning: PickOne')
     a('*OrderDependency: 62 AnySetup *HPHalftone')
-    a('*DefaultHPHalftone: Diffusion')
+    a('*DefaultHPHalftone: HP')
+    a('*HPHalftone HP/Standard (like the HP driver): ""')
     a('*HPHalftone Diffusion/Smooth (photos and grays): ""')
     a('*HPHalftone Threshold/Sharp (text only): ""')
     a('*CloseUI: *HPHalftone')

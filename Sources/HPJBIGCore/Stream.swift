@@ -36,9 +36,16 @@ public struct JobSettings {
     public var source = 7            // DMDEFAULTSOURCE
     public var sendFirmware = true
     public var firmwareName = ""
-    public var thresholdHalftone = false
+    public var halftone = HalftoneMode.hp
+    public var halftoneName = ""     // the PPD's *hpjbigHalftone
 
     public init() {}
+}
+
+public enum HalftoneMode {
+    case hp             // HP's ordered dither for the model
+    case diffusion      // Floyd-Steinberg
+    case threshold
 }
 
 public struct PageGeometry {

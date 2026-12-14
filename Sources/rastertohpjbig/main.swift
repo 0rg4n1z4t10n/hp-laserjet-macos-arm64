@@ -97,6 +97,7 @@ func option(_ name: String) -> String? {
 
 var settings = JobSettings()
 settings.load(protocolAttr: ppdAttr("hpjbigProtocol"), firmwareAttr: ppdAttr("hpjbigFirmware"),
+              halftoneAttr: ppdAttr("hpjbigHalftone"),
               jobOption: jobOption, option: option)
 msg("DEBUG", "rastertohpjbig \(version): protocol=\(settings.language.name) density=\(settings.density) "
     + "economode=\(settings.economode ? 1 : 0) media=\(settings.mediaType) source=\(settings.source)")

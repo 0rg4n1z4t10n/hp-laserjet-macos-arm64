@@ -11,6 +11,34 @@ This project replaces the part that matters, the CUPS filter that turns a
 page into the printer's own language, with free software, so no Rosetta and
 no HP software is needed.
 
+> [!WARNING]
+> **Use this at your own risk.** This is unofficial free software, provided
+> "as is", without warranty of any kind, as sections 11 and 12 of the GNU
+> GPL version 2 (in [`LICENSE`](LICENSE)) say. The author and contributors
+> are not responsible for any damage or loss that comes from using it,
+> including a printer that stops working ("bricked") or is damaged, wasted
+> paper or toner, lost work, or a printer setting you can't undo.
+>
+> Two things this project does change the printer itself, so take more care
+> with them:
+>
+> - **Sending firmware** to the P1005, P1006, P1007, P1008, P1009 and P1505,
+>   which lose their firmware at every power-off and need it sent again.
+>   The firmware goes into the printer's memory, not its permanent storage,
+>   but it is still code sent by software HP didn't write. Don't switch the
+>   printer off or unplug it while it's being sent. The firmware is HP's,
+>   downloaded on your own Mac from Apple's copy of HP's driver package; it
+>   is not part of this project and is never redistributed by it.
+> - **Changing the Wi-Fi settings** with `hpjbig-wifi`. A wrong setting can
+>   leave the printer off your network until you reset its network
+>   settings or connect it by USB again.
+>
+> HP, LaserJet and Apple are trademarks of their owners. This project is
+> not made, endorsed or supported by HP or Apple. If you aren't comfortable
+> with these risks, use HP's or Apple's supported options instead. This
+> notice is a plain-language summary, not legal advice; the licence in
+> `LICENSE` is what applies.
+
 | Printer | Language | Notes |
 | --- | --- | --- |
 | **HP LaserJet Pro P1102w**, P1102 | ZjStream | Tested by the author. USB or Wi-Fi (as an "HP Jetdirect – Socket" printer) |
@@ -133,8 +161,13 @@ interfaces, which helps if something doesn't work.
 ## Printer options
 
 Paper size (Letter, Legal, A4, A5, B5, Executive, envelopes), media type,
-paper source, print density 1–5, EconoMode (toner saving) and halftoning
-(error diffusion, or plain threshold for text-only jobs).
+paper source, print density 1–5, EconoMode (toner saving) and halftoning:
+
+- **Standard (like the HP driver)**, the default: the same halftone
+  pattern and gray levels as HP's own driver for that printer, so grays
+  come out as light as they did with HP's software;
+- **Smooth**: error diffusion, which gives finer, somewhat darker grays;
+- **Sharp**: a plain threshold, for text-only jobs.
 
 ## Remove
 
@@ -268,6 +301,9 @@ it.
   only used by the tests, as a reference to compare against, and as the
   source of the firmware that `hpjbig-get-firmware` downloads from Apple
   on your Mac. None of HP's files are in this repository or the installer.
+  The default halftone reproduces the patterns HP's filters print: the
+  tables in `data/hp-halftone.txt` were measured from their output by the
+  tests (`tests/halftone-probe.py`), not copied from HP's files.
 
 ## Licence
 

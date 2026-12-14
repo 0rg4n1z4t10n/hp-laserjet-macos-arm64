@@ -1,0 +1,173 @@
+# HP's halftone, measured from the output of HP's own macOS filters
+# (rastertozjs, rasterToHPZJS) on a page of flat grays: see
+# tests/make-probe-raster.py, tests/halftone-probe.py and the "halftone"
+# set of the hp-oracle CI job.  Nothing here is copied from HP's files.
+#
+# HP shades with an ordered dither.  Each table is a tile of 600 dpi cells
+# laid on the sheet from its top-left corner (cells across x rows down).
+# A cell is 2 dots of 1200x600 (a 2-bit value, left dot = high bit; on the
+# P1505, 1 bit for the whole cell).  Each entry gives, in hex, the lowest
+# ink level (0 = white, 255 = black) at which the cell takes the value
+# 1, 2 and 3; a 1-bit entry gives the level at which the cell turns black.
+#
+# Run scripts/gen-halftone.py after editing; it writes src/hp-halftone.h
+# and Sources/HPJBIGCore/HalftoneTables.swift.
+
+
+table p1102w 12x12  # measured on HP-LaserJet-Pro-P1102w
+c3.d2.f1 dc.e7.ed b5.c9.d6 8b.9a.a9 23.3e.4b 58.68.7a c5.d3.f0 db.e6.ed b3.c7.d5 88.97.a7 1f.3c.49 55.64.77
+f8.f9.fb f5.f6.f7 df.e4.eb 11.2b.38 02.03.06 0a.1a.fd f8.f9.fa f4.f5.f7 de.e3.eb 0e.28.35 02.02.05 09.17.fc
+b9.cb.f3 e2.e9.ef c0.d0.d9 5f.71.83 31.45.51 92.a3.af bb.cc.f2 e1.e9.ef be.cf.d8 5d.6e.80 2f.43.4f 90.a0.ad
+8c.9b.aa 24.3f.4c 59.69.7b c5.d3.f2 de.e8.ee b8.ca.d8 8f.9f.ac 27.42.4e 5c.6d.7f c7.d5.f1 dc.e7.ee b6.c9.d7
+12.2c.38 02.04.07 0b.1b.fe f9.fa.fc f5.f6.f8 e1.e5.ec 15.2e.3b 02.05.08 0d.1f.ff f8.f9.fb f5.f6.f7 df.e5.ec
+60.73.84 32.46.52 93.a4.b0 bb.cd.f4 e3.ea.f0 c2.d1.db 63.76.87 34.48.54 96.a6.b2 bd.ce.f3 e2.ea.f0 c1.d0.da
+c4.d3.f1 db.e6.ed b4.c8.d6 89.98.a8 20.3d.49 56.66.78 c3.d2.f1 dc.e7.ed b4.c8.d6 8a.99.a9 22.3e.4a 57.67.79
+f8.f9.fa f4.f6.f7 de.e4.eb 0f.29.36 02.03.05 09.17.fd f8.f9.fa f5.f6.f7 df.e4.eb 10.2a.37 02.03.06 0a.19.fd
+ba.cc.f3 e1.e9.ef bf.cf.d8 5e.6f.81 30.43.50 91.a1.ad b9.cb.f3 e1.e9.ef bf.cf.d9 5f.70.82 30.44.51 91.a2.ae
+8e.9e.ab 26.41.4d 5b.6c.7e c6.d4.f2 dd.e8.ee b7.ca.d7 8d.9c.ab 25.40.4d 5a.6a.7d c6.d4.f2 dd.e8.ee b7.ca.d7
+14.2d.3a 02.04.07 0c.1d.ff f8.fa.fb f5.f6.f7 e0.e5.ec 13.2c.39 02.04.07 0c.1c.ff f9.fa.fb f5.f6.f8 e0.e5.ec
+62.75.86 33.47.54 95.a6.b1 bd.ce.f3 e2.ea.f0 c1.d1.da 61.74.85 33.46.53 94.a5.b1 bc.cd.f4 e3.ea.f0 c2.d1.da
+
+table p1005 12x12  # measured on HP-LaserJet-P1005
+28.4c.58 89.95.a5 b0.c4.ed d8.e1.e8 b7.c6.cb 63.73.82 2a.4c.59 8a.96.a6 b1.c4.eb d7.e1.e7 b6.c6.ca 62.73.82
+cf.e0.e5 ae.c4.ca 88.91.a2 20.4a.56 5e.6f.7d c1.c9.ea d0.e1.e5 ae.c4.ca 88.92.a3 20.4a.57 5f.70.7f c2.c9.ea
+f6.f8.f9 d4.de.e4 19.24.42 01.04.0f 14.1c.fe fc.fc.fd f7.f8.f9 d5.df.e4 1a.24.44 01.05.10 14.1c.fe fb.fc.fd
+db.e2.e8 b9.c7.cc 68.75.84 34.4e.5a 8b.9a.a8 b3.c5.f0 db.e2.e8 ba.c7.cd 69.76.84 37.4e.5b 8b.9b.a9 b4.c5.ef
+1f.48.55 5d.6d.7b be.c9.e9 ce.df.e4 ab.c2.c9 86.8b.9e 1e.46.4f 5c.6a.77 bc.c8.ea ce.e0.e5 ac.c4.ca 87.8f.a0
+01.02.0d 13.1b.fe fb.fb.fd f1.f7.f8 d2.dc.e3 15.20.39 01.01.08 12.1a.fd fb.fc.fd f4.f7.f9 d3.de.e3 17.22.3d
+2d.4d.59 8a.98.a6 b2.c5.ea d6.e1.e6 b5.c6.ca 61.72.81 26.4b.58 89.94.a4 b0.c4.ee d9.e2.e8 b8.c6.cb 64.74.83
+d1.e1.e5 af.c4.ca 89.93.a3 21.4b.57 60.71.80 c3.c9.ea ce.e0.e5 ad.c4.ca 88.90.a1 20.49.55 5e.6e.7c c0.c9.ea
+f8.f8.f9 d5.df.e4 1a.25.46 01.07.11 15.1d.fe fb.fc.fd f5.f8.f9 d4.de.e3 18.23.40 01.03.0e 13.1c.fe fc.fc.fd
+dc.e2.e8 bb.c7.cd 6a.76.85 39.4e.5b 8b.9c.a9 b4.c5.ef da.e2.e8 b8.c6.cc 66.74.84 31.4d.5a 8a.99.a7 b2.c5.f0
+1f.47.51 5d.6b.78 bd.c9.e9 ce.e0.e4 ab.c3.ca 87.8e.9f 1f.48.54 5d.6c.7a be.c9.e9 ce.df.e4 ab.c3.c9 86.8c.9e
+01.01.0a 13.1a.fe fb.fc.fd f3.f7.f9 d3.dd.e3 17.21.3c 01.01.0c 13.1b.fe fb.fc.fd f2.f7.f8 d2.dd.e3 16.20.3a
+
+table 1022 12x16  # measured on HP-LaserJet-1022
+79.7c.81 56.5a.5e 86.8a.8f b7.ba.bf d4.d6.d9 ae.b0.b3 78.7b.80 56.58.5c 85.88.8d b6.b9.bc d3.d5.d8 ac.af.b2
+c3.c6.c9 e6.e7.ea cd.cf.d1 a5.a8.ab 70.73.76 98.9b.9f c5.c7.ca e7.e8.ec ce.d0.d2 a3.a7.aa 6e.71.75 96.9a.9e
+fa.fa.fa fe.fe.fe ee.f0.f3 37.3d.45 02.06.0d 65.67.6b fb.fb.fb fe.fe.fe ef.f1.f4 35.3b.42 01.04.0a 63.66.6a
+dd.df.e2 fc.fc.fc f6.f7.f9 4b.50.54 15.1b.22 2a.30.fe de.e0.e3 fc.fc.fc f7.f8.f9 49.4e.53 12.18.20 28.2e.fe
+b8.bb.bf d5.d6.d9 ae.b1.b4 7b.7f.84 58.5c.60 89.8d.92 ba.bc.c0 d5.d7.da af.b2.b5 7a.7d.82 57.5a.5e 87.8b.90
+a1.a5.a9 6d.70.73 94.98.9c c2.c5.c8 e5.e6.e9 cc.ce.d0 a2.a6.aa 6d.70.74 95.99.9d c2.c5.c8 e5.e7.ea cc.ce.d1
+33.38.40 01.02.08 62.65.68 fa.fa.fa fd.fd.fe ed.ef.f2 34.39.41 01.03.09 62.65.69 fa.fa.fa fd.fd.fe ee.ef.f2
+47.4c.51 10.16.1d 25.2b.fe dc.de.e1 fc.fc.fc f5.f7.f8 48.4c.51 10.17.1e 26.2c.fe dc.de.e1 fc.fc.fc f6.f7.f8
+78.7b.80 56.59.5d 86.89.8e b7.b9.bd d4.d5.d8 ad.af.b3 79.7c.81 56.59.5d 86.89.8f b7.ba.bd d4.d5.d8 ad.b0.b3
+c4.c6.ca e6.e8.eb ce.cf.d2 a4.a7.aa 6f.72.75 97.9a.9e c4.c6.ca e6.e8.eb cd.cf.d2 a5.a8.ab 6f.72.76 97.9b.9f
+fb.fb.fb fe.fe.fe ef.f1.f4 36.3c.43 01.05.0b 64.66.6a fb.fb.fb fe.fe.fe ef.f0.f3 37.3c.44 02.06.0c 64.67.6b
+de.e0.e3 fc.fc.fc f7.f8.f9 4a.4e.53 13.19.21 29.2e.fe dd.df.e2 fc.fc.fc f7.f7.f9 4a.4f.54 14.1a.22 2a.2f.fe
+b9.bb.c0 d5.d7.da af.b1.b5 7a.7d.83 57.5b.5f 88.8c.91 b9.bb.c0 d5.d7.da af.b1.b4 7b.7f.83 58.5b.5f 88.8c.91
+a2.a6.aa 6e.70.74 95.99.9d c3.c5.c9 e5.e7.ea cd.ce.d1 a1.a5.a9 6c.6f.73 94.98.9c c2.c4.c7 e4.e6.e9 cc.cd.d0
+34.39.42 01.04.0a 62.66.69 fa.fa.fa fd.fe.fe ee.f0.f3 32.37.3f 01.02.07 61.64.68 fa.fa.fa fd.fd.fe ed.ef.f2
+49.4d.52 11.18.1f 27.2d.fe dd.df.e2 fc.fc.fc f6.f7.f8 46.4b.50 0f.15.1c 24.2a.fe dc.dd.e1 fb.fb.fb f5.f6.f8
+
+table m1319f 12x16  # measured on HP-LaserJet-M1319f
+92.a9.af 79.7d.85 a7.ad.b4 9f.ab.b1 7d.83.8e a2.ac.b3 90.a8.ae 78.7c.83 a7.ad.b3 9e.ab.b0 7c.81.8c a1.ac.b2
+bd.c0.dd f7.fa.fb b9.ba.da 55.64.9c 1c.31.50 56.6a.a3 be.c2.df f7.fa.fb b8.b8.d8 54.63.9a 1b.2e.4d 56.68.a2
+a4.e3.f7 fc.fc.fd 98.d5.ef 1a.2a.5f 01.06.0d 1d.38.71 a5.e5.f7 fc.fc.fe 97.d3.f3 19.27.5d 01.03.0b 1d.36.6e
+c5.c8.e8 eb.f8.fb b6.b6.d0 4a.59.95 15.23.44 57.77.a5 c6.ca.e8 ed.f8.fb b6.b6.ce 48.58.95 13.20.41 57.76.a5
+9d.aa.b0 7b.80.8b a0.ab.b2 94.aa.af 7a.7f.89 a8.ae.b5 9e.aa.b0 7b.80.8b a0.ac.b2 92.a9.af 79.7f.86 a7.ad.b4
+52.61.98 1a.2c.4a 56.66.a2 bb.bf.db f6.fa.fb b8.b8.d7 53.62.99 1b.2d.4b 56.67.a2 bc.bf.dc f7.fa.fb b8.b8.d6
+16.25.5b 01.01.08 1c.33.6b a4.e0.f6 fc.fc.fc 97.d2.ed 17.25.5c 01.01.09 1d.34.6c a4.e1.f7 fc.fc.fc 97.d1.ee
+45.57.94 10.1d.3c 56.73.a4 c3.c6.e7 ea.f7.fa b6.b6.cc 46.57.95 11.1e.3f 56.73.a4 c4.c7.e8 ea.f7.fb b6.b6.cc
+91.a8.ae 78.7d.83 a7.ad.b4 9f.ab.b1 7c.81.8d a1.ac.b3 91.a8.ae 79.7d.84 a7.ad.b4 9f.ab.b1 7d.82.8d a1.ac.b3
+bd.c1.de f7.fa.fb b8.b9.d9 54.64.9a 1b.2f.4e 56.69.a2 bd.c1.de f7.fa.fb b8.b9.d9 55.64.9b 1c.30.4f 56.6a.a2
+a5.e5.f7 fc.fc.fe 98.d4.f2 19.28.5e 01.04.0c 1d.37.6f a5.e4.f7 fc.fc.fd 98.d4.f1 19.29.5e 01.05.0c 1d.38.70
+c6.c9.e8 ec.f8.fb b6.b6.cf 49.58.95 14.21.42 57.76.a5 c5.c9.e8 ec.f8.fb b6.b6.cf 49.59.95 14.22.43 57.76.a5
+9e.aa.b0 7c.80.8c a0.ac.b2 93.a9.af 7a.7f.87 a8.ae.b4 9d.aa.b0 7b.80.8a 9f.ab.b1 93.aa.af 7a.7f.88 a8.ae.b4
+53.62.99 1b.2e.4c 56.68.a2 bc.c0.dd f7.fa.fb b8.b8.d6 51.60.98 1a.2b.4a 56.65.a1 bb.bd.db f4.f9.fb b8.b8.d8
+18.26.5d 01.02.0a 1d.35.6d a4.e2.f7 fc.fc.fc 96.d1.ef 16.24.59 01.01.07 1c.32.6a a4.e0.f6 fc.fc.fc 97.d2.ed
+46.57.95 12.1f.40 56.76.a4 c4.c7.e8 eb.f8.fb b6.b6.cb 45.57.93 0f.1c.39 56.72.a4 c3.c6.e6 e9.f7.fa b6.b6.cd
+
+table p2035 12x16  # measured on HP-LaserJet-P2035
+79.95.a0 63.69.72 92.9e.a5 86.9a.a2 68.71.76 89.9d.a4 78.94.9f 61.68.71 91.9d.a5 84.99.a2 66.6f.75 87.9c.a4
+b5.b7.cd e0.ed.f3 af.b2.cb 45.54.82 18.2c.40 47.58.8a b6.b8.ce e1.ee.f5 ae.b0.ca 44.52.81 18.28.3f 47.55.89
+8d.d0.e3 f8.fa.fd 80.c7.db 16.26.50 01.07.0b 1c.34.5c 8e.d1.e5 f9.fb.fe 7e.c6.dc 13.24.4e 01.04.0a 1a.31.5b
+bb.bf.d4 d8.e8.f0 aa.ab.c4 3d.4c.7c 12.1f.38 4b.5f.90 bd.c0.d5 da.ea.f1 a9.aa.c2 3b.4c.7b 0e.1d.37 4a.5e.8f
+83.98.a1 65.6d.74 86.9b.a3 7a.97.a0 64.6b.73 94.9f.a7 84.98.a1 65.6e.74 87.9b.a3 79.95.a0 63.6a.72 93.9e.a6
+42.51.80 17.26.3d 46.55.88 b3.b6.cd de.eb.f2 ad.af.c9 43.51.80 17.27.3d 46.55.89 b4.b6.cd df.ec.f3 ad.af.c8
+12.21.4d 01.01.09 19.2f.5a 8c.cf.e2 f7.f9.fc 7e.c5.d9 13.21.4d 01.02.09 19.2f.5a 8d.cf.e2 f7.f9.fc 7e.c4.da
+39.4b.7a 0d.1c.36 48.5c.8e ba.bd.d2 d7.e6.ef a9.aa.c2 3a.4b.7a 0d.1c.36 48.5d.8e ba.bd.d3 d7.e7.ef a8.aa.c1
+78.94.9f 62.68.71 92.9e.a5 85.9a.a2 67.70.76 88.9c.a4 78.95.9f 62.69.72 92.9e.a5 85.9a.a2 67.70.76 88.9d.a4
+b6.b8.ce e1.ed.f4 ae.b1.ca 44.53.81 18.2a.3f 47.56.8a b5.b7.ce e0.ed.f4 af.b1.cb 44.53.81 18.2b.40 47.57.8a
+8e.d1.e4 f9.fb.fe 80.c6.dc 14.25.4f 01.05.0a 1b.31.5b 8e.d0.e4 f8.fb.fe 80.c7.db 14.25.4f 01.06.0b 1b.32.5c
+bc.c0.d4 d9.e9.f1 aa.aa.c3 3b.4c.7b 0f.1e.37 4a.5e.8f bc.bf.d4 d9.e9.f0 aa.ab.c3 3c.4c.7c 11.1f.37 4a.5f.90
+84.99.a1 66.6f.75 87.9c.a3 7a.96.a0 64.6a.72 93.9f.a6 83.97.a1 65.6c.73 86.9b.a3 7a.96.a0 64.6b.73 93.9f.a6
+43.52.81 18.27.3f 46.55.89 b4.b7.cd df.ec.f3 ac.af.c8 42.50.80 16.26.3c 45.54.88 b3.b5.cc de.ea.f2 ad.b0.c9
+13.22.4e 01.04.09 19.30.5b 8d.cf.e3 f7.fa.fd 7d.c4.da 12.20.4d 01.01.08 19.2d.5a 8c.ce.e1 f6.f9.fc 7e.c5.d9
+3a.4b.7b 0d.1d.36 49.5d.8f bb.bf.d3 d8.e7.f0 a8.aa.c1 39.4a.7a 0c.1b.35 48.5c.8e ba.bc.d2 d6.e6.ee a9.aa.c2
+
+table p1505 16x16  # measured on HP-LaserJet-P1505
+9e 94 83 8c a0 ae b9 be 9d 91 80 8a 9e ac ba c1
+c5 77 21 2d 39 e3 e9 ef c4 74 1d 2a 36 e2 ea f1
+cb 6b 14 08 46 dd fd f6 c9 68 11 05 43 dc ff f8
+b5 ab 5f 53 9a 9b cf d6 b4 aa 5c 50 99 9b d1 d8
+a3 b0 b8 bd 9d 90 7a 85 a1 af b7 bc 9c 8e 7d 88
+31 df e6 ed c2 70 1c 28 34 e1 e8 ee c4 73 19 25
+3d da fb f4 c7 64 0f 04 42 db fc f5 c9 67 0c 02
+98 9c cd d3 b2 a6 5a 4e 99 9c ce d5 b3 a8 57 4b
+9d 92 82 8b 9f ad bb c1 9e 96 84 8d a0 af ba c0
+c5 76 1f 2b 37 e3 eb f2 c6 79 22 2e 3a e4 e9 f0
+ca 6a 12 07 45 dc ff f9 cb 6d 16 0a 48 de fe f7
+b5 ab 5d 52 9a 9b d1 d8 b6 ac 61 55 9a 9b d0 d7
+a2 b0 b7 bc 9d 8f 7e 89 a4 b1 b8 be 9d 91 7b 87
+33 e0 e7 ed c3 71 17 24 30 de e5 ec c2 6e 1a 27
+40 da fc f4 c8 65 0b 01 3c d9 fa f3 c7 62 0e 03
+98 9c ce d4 b3 a7 56 4a 97 9c cc d2 b2 a5 59 4d
+
+table p2014 10x10  # measured on HP-LaserJet-P2014
+d9.dd.e2 93.98.b5 35.39.3d 02.06.0c 13.18.1e 8f.94.ae bd.c1.c6 a6.aa.b8 9a.9c.9f a3.a8.b0
+52.62.73 86.89.8c 58.6a.7b 25.29.2f 55.65.77 cb.cf.d4 f6.f9.fd e8.ec.f1 5d.70.81 45.48.4c
+14.19.1f 90.95.ae be.c2.c7 a7.ab.b9 9b.9d.9f a3.a8.b1 da.df.e3 91.96.b3 36.3a.3f 03.07.0d
+56.66.77 cc.d0.d5 f7.fa.fe e9.ed.f2 5a.6d.7d 42.45.4a 4f.5f.71 84.87.8b 59.6b.7c 26.2a.30
+9b.9d.a0 a4.a9.b1 db.df.e4 91.95.b2 33.37.3c 01.04.0a 11.16.1c 8e.93.ac bb.c0.c4 a5.aa.b7
+5a.6c.7c 41.45.49 4e.5e.71 83.86.8a 56.68.79 22.27.2d 53.64.75 ca.cd.d2 f5.f8.fc e6.ea.ef
+32.36.3b 01.03.08 0f.14.1a 8e.93.ac bb.bf.c3 a4.aa.b6 9a.9c.9e a2.a7.af d8.dc.e1 92.97.b4
+56.67.78 21.26.2b 52.63.74 c9.cc.d1 f4.f7.fb e6.e9.ee 5b.6e.7f 43.46.4b 50.60.72 85.87.8b
+bc.c0.c5 a6.aa.b7 99.9b.9e a2.a7.af d7.db.e0 93.97.b4 34.38.3d 01.05.0b 12.17.1d 8f.94.ad
+f5.f8.fc e7.eb.f0 5c.6f.80 44.47.4b 51.61.73 86.88.8b 57.69.7a 24.28.2e 54.64.76 ca.ce.d3
+
+table m1005 12x16  # measured on HP-LaserJet-M1005
+63.67.6b 3a.3d.43 70.74.78 a4.a6.a9 bd.bf.c2 9a.9c.9f 61.65.69 38.3b.41 6f.72.76 a2.a5.a8 bc.bd.c1 99.9b.9e
+ac.ae.b1 ce.d1.d4 b5.b6.b9 90.93.97 57.5b.60 81.84.89 ad.af.b2 d0.d2.d6 b6.b7.ba 8e.92.96 56.59.5e 7e.83.87
+ed.ef.f3 fc.fc.fd d9.db.df 21.24.29 01.03.06 4a.4e.53 ee.f1.f4 fc.fc.fe da.dd.e0 1f.23.27 01.02.04 49.4c.51
+c6.c8.ca f6.f7.f9 e3.e5.e9 2f.32.37 0a.0d.11 17.1b.fe c7.c9.cb f7.f8.f9 e4.e7.ea 2d.31.35 09.0c.10 15.19.fe
+a4.a6.a9 bd.c0.c2 9a.9c.9f 65.69.6d 3c.40.45 72.76.7a a5.a7.aa be.c1.c3 9b.9d.a1 64.67.6b 3a.3f.43 71.74.79
+8c.90.95 55.57.5c 7c.81.85 ab.ad.b0 cd.cf.d3 b4.b5.b8 8c.90.95 55.58.5d 7d.81.86 ab.ad.b0 cd.d0.d3 b4.b6.b9
+1d.21.26 01.01.03 47.4b.4f ec.ee.f1 fb.fb.fd d8.da.dd 1d.21.26 01.01.04 48.4b.50 ec.ee.f2 fb.fc.fd d8.db.de
+2b.2f.33 07.0a.0e 13.17.fe c5.c7.c9 f5.f6.f8 e2.e4.e7 2c.30.34 08.0b.0f 14.18.fe c5.c7.ca f6.f7.f8 e2.e5.e8
+62.66.6a 39.3c.41 6f.73.77 a3.a5.a8 bc.bf.c1 99.9b.9e 62.66.6a 39.3d.42 70.73.78 a3.a5.a8 bc.bf.c2 9a.9c.9e
+ad.af.b2 cf.d2.d5 b5.b7.ba 8e.92.97 56.5a.5f 80.83.88 ac.ae.b1 cf.d1.d5 b5.b7.ba 8f.93.97 57.5a.5f 80.84.89
+ee.f0.f3 fc.fc.fd da.dc.e0 1f.23.28 01.02.05 49.4d.51 ed.f0.f3 fc.fc.fd d9.dc.df 20.24.29 01.02.05 4a.4d.52
+c7.c8.cb f6.f8.f9 e4.e6.e9 2e.31.35 09.0c.10 16.19.fe c6.c8.cb f6.f7.f9 e3.e6.e9 2e.32.36 0a.0d.11 16.1a.fe
+a5.a7.aa be.c0.c3 9b.9d.a0 64.68.6c 3b.3f.44 71.75.79 a4.a6.aa bd.c0.c3 9b.9d.a0 65.68.6d 3b.40.44 72.75.7a
+8d.91.96 56.59.5d 7e.82.87 ac.ae.b1 ce.d0.d4 b4.b6.b9 8b.8f.94 54.57.5c 7c.80.85 ab.ad.af cd.cf.d3 b3.b5.b8
+1e.22.27 01.01.04 48.4c.50 ed.ef.f2 fb.fc.fd d8.db.de 1c.20.25 01.01.03 46.4a.4f eb.ee.f1 fb.fb.fd d7.da.dd
+2d.30.34 08.0b.0f 15.18.fe c6.c7.ca f6.f7.f9 e3.e5.e8 2b.2f.33 07.0a.0e 13.16.fe c5.c6.c9 f5.f6.f8 e1.e4.e7
+
+table m1120 12x12  # measured on HP-LaserJet-M1120
+29.3d.4f 8a.94.a1 ab.ba.ea d0.d8.e3 b0.bd.c7 5e.6c.7c 2a.3f.50 8b.94.a2 ab.ba.ea d0.d8.e2 af.bd.c6 5d.6b.7b
+cc.d6.e0 aa.b8.c5 87.91.9e 1f.3a.4a 59.67.76 b5.c2.e8 cc.d7.e1 aa.b8.c5 88.92.9f 20.3b.4b 5a.68.78 b6.c2.e8
+f0.f3.f5 cf.d3.dd 13.25.33 01.02.07 0d.19.fe f9.fb.fe f1.f3.f6 cf.d3.dd 14.26.33 01.03.08 0e.1a.fe f9.fb.fd
+d1.d9.e4 b1.bf.c8 60.6f.80 2d.42.52 8c.97.a4 ad.bb.ec d1.da.e4 b2.bf.c8 61.70.81 2d.43.53 8d.98.a4 ae.bc.eb
+1e.38.48 57.65.74 b4.c1.e5 ca.d4.de a6.b6.c3 83.8d.9a 1c.35.45 56.62.71 b3.c0.e7 cb.d5.df a8.b7.c4 86.8f.9d
+01.01.06 0c.17.fe f7.f9.fc ee.f0.f4 cd.d1.db 0f.21.2e 01.01.04 0a.14.fe f8.fa.fd ef.f2.f5 ce.d2.dc 12.23.31
+2b.40.51 8b.95.a2 ac.ba.e9 d0.d7.e2 af.bc.c6 5c.6a.7a 28.3d.4e 8a.93.a0 ab.b9.eb d1.d8.e3 b0.bd.c7 5f.6d.7d
+cc.d7.e1 ab.b9.c5 89.92.9f 21.3c.4d 5b.69.79 b6.c2.e7 cb.d6.e0 a9.b7.c4 87.90.9d 1e.39.49 58.66.75 b5.c1.e9
+f1.f3.f6 cf.d4.de 14.27.34 01.03.08 0f.1a.fe f9.fa.fd f0.f2.f5 ce.d3.dc 12.24.32 01.02.07 0d.18.fe fa.fb.fe
+d2.da.e5 b2.c0.c9 62.71.82 2e.44.54 8e.99.a5 ae.bc.eb d1.d9.e4 b1.bf.c7 60.6e.7f 2c.41.51 8c.96.a3 ad.bb.ec
+1d.36.46 56.63.72 b3.c0.e6 cb.d5.df a8.b7.c4 85.8f.9c 1d.37.47 56.64.73 b4.c1.e6 ca.d5.df a7.b6.c3 84.8e.9b
+01.01.05 0b.15.fe f8.fa.fc ef.f1.f4 ce.d2.db 11.22.30 01.01.06 0b.16.fe f8.f9.fc ee.f1.f4 cd.d2.db 10.22.2f
+
+table p1606dn 12x12  # measured on HP-LaserJet-Pro-P1606dn
+bf.cb.ef d5.e1.ea b4.c3.cf 93.a0.ab 24.43.54 65.75.84 c0.cd.ee d4.e0.e8 b3.c2.ce 90.9d.a9 21.40.51 62.72.82
+f9.fb.fd f4.f6.f8 d8.de.e7 15.2b.3b 01.03.09 0f.1c.fe f9.fa.fc f3.f5.f7 d7.dd.e5 13.28.38 01.02.07 0d.1a.fe
+b7.c5.f2 db.e4.ec bc.ca.d2 6d.7d.8c 33.4c.5c 99.a5.b0 b9.c7.f1 da.e3.eb bb.c9.d1 6a.7a.89 30.48.59 97.a3.ae
+94.a0.ab 24.44.55 66.76.85 c1.cd.f0 d6.e2.eb b6.c5.d1 96.a2.ad 27.47.58 69.79.88 c2.ce.ef d5.e1.ea b5.c4.d0
+16.2c.3c 01.04.0a 10.1d.ff fa.fc.fe f5.f7.f9 d9.df.e8 19.2f.3f 01.06.0c 12.20.ff fa.fb.fd f4.f6.f8 d8.de.e7
+6e.7e.8d 34.4d.5d 9a.a6.b0 b9.c7.f3 dc.e5.ee be.cb.d4 71.81.8f 37.50.61 9c.a8.b2 bb.c8.f2 db.e4.ed bd.ca.d3
+c0.cc.ee d4.e0.e9 b3.c3.cf 91.9e.a9 22.41.52 63.73.83 bf.cc.ef d5.e0.e9 b4.c3.cf 92.9f.aa 23.42.53 64.74.84
+f9.fb.fc f3.f5.f7 d7.dd.e6 14.29.39 01.02.07 0d.1b.fe f9.fb.fc f4.f6.f8 d8.dd.e6 15.2a.3a 01.03.08 0e.1b.ff
+b8.c6.f1 da.e3.ec bb.c9.d2 6b.7b.8a 31.49.5a 98.a4.ae b7.c6.f1 da.e3.ec bc.c9.d2 6c.7c.8b 32.4b.5b 99.a5.af
+95.a2.ad 26.46.57 68.78.87 c1.ce.f0 d6.e1.ea b5.c4.d0 94.a1.ac 25.45.56 67.77.86 c1.cd.f0 d6.e2.eb b6.c5.d0
+18.2e.3e 01.05.0b 11.1f.ff fa.fb.fd f4.f6.f8 d9.de.e7 17.2d.3d 01.05.0a 10.1e.ff fa.fc.fd f5.f7.f8 d9.df.e8
+70.80.8e 36.4f.60 9c.a7.b1 ba.c8.f2 db.e4.ed bd.ca.d3 6f.7f.8e 35.4e.5e 9b.a7.b1 ba.c7.f2 dc.e5.ed be.cb.d3
