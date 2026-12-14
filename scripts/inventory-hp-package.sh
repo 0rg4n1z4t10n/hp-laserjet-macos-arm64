@@ -112,7 +112,15 @@ echo "PPDs: $(wc -l < "$WORK/ppd-filters.txt" | tr -d ' ')"
 echo "-- PPD count per filter:"
 cut -f1 "$WORK/ppd-filters.txt" | sort | uniq -c | sort -rn | head -60
 echo "-- models per non-PostScript filter:"
-grep -v '^(none' "$WORK/ppd-filters.txt" | awk -F'\t' '{print "   " $1 " | " $2}' | head -400
+# Laser and other small groups in full; the big inkjet, fax, Designjet and
+# PostScript groups go to a second list so neither is cut off.
+grep -vE '^\(none|hpPostProcessing|rastertofax|Designjet|/cups/(Inkjet|Photosmart|Officejet|Deskjet|CompactPhotosmart)' \
+    "$WORK/ppd-filters.txt" | awk -F'\t' '{n=split($1,a,"/"); print "   " a[n] " | " $2}'
+echo "-- inkjet models (HP's Inkjet*/Photosmart/Officejet/Deskjet drivers):"
+grep -E '/cups/(Inkjet|Photosmart|Officejet|Deskjet|CompactPhotosmart)' "$WORK/ppd-filters.txt" \
+    | awk -F'\t' '{n=split($1,a,"/"); print "   " a[n] " | " $2}'
+echo "-- PostScript models with no filter:"
+grep '^(none' "$WORK/ppd-filters.txt" | cut -f2 | sed 's/^/   /'
 
 echo
 echo "== filter programs and their architectures"
