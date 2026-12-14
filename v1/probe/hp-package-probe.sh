@@ -53,7 +53,9 @@ find /System/Library/PrivateFrameworks /System/Library/Frameworks -maxdepth 6 -i
     echo "   $b: $( [ -n "$exe" ] && lipo -archs "$exe" 2>/dev/null)"
 done
 echo "-- CUPS:"
-cupsd -v 2>&1 | head -1 || true
+echo "libcups $(cups-config --version 2>/dev/null)"
+echo "-- System Integrity Protection exceptions for CUPS (what an installer may write when SIP is on):"
+grep -n -i cups /System/Library/Sandbox/rootless.conf 2>/dev/null | sed 's/^/   /' || echo "   (rootless.conf not readable)"
 grep -E '^(Sandboxing|ServerBin|DataDir)' /etc/cups/cups-files.conf 2>/dev/null || true
 
 # ------------------------------------------------------------ the package
@@ -84,7 +86,7 @@ for s in "$X"/*/Scripts/*; do [ -f "$s" ] && { echo "   -- $(basename "$s"):"; h
 log "every Mach-O file: type, CPUs, oldest macOS, signer, links"
 # kind<TAB>archs<TAB>minos<TAB>undefined<TAB>signer<TAB>deps<TAB>path
 : > "$OUT/macho.tsv"
-find "$P" -type f -print0 | xargs -0 file 2>/dev/null | grep 'Mach-O' | cut -d: -f1 | sort -u | while IFS= read -r f; do
+find "$P" -type f -print0 | xargs -0 file 2>/dev/null | grep 'Mach-O' | sed 's/ (for architecture [^)]*)//' | cut -d: -f1 | sort -u | while IFS= read -r f; do
     archs=$(lipo -archs "$f" 2>/dev/null | tr ' ' ,)
     a=x86_64; case ",$archs," in *,x86_64,*) ;; *) a=${archs%%,*} ;; esac
     kind=$(otool -arch "$a" -hv "$f" 2>/dev/null | awk 'NR==4 {print $5}')
@@ -133,7 +135,9 @@ sudo mkdir -p /Library/Printers/PPDs/Contents/Resources
 sudo ditto "$P/Library/Printers/PPDs/Contents/Resources" /Library/Printers/PPDs/Contents/Resources && echo "PPDs: ok"
 [ -d "$P/Library/Image Capture" ] && sudo ditto "$P/Library/Image Capture" "/Library/Image Capture" && echo "Image Capture: ok"
 # Outside /Library: does macOS still let a third-party installer write
-# there?  (System Integrity Protection guards most of /usr.)
+# there?  (System Integrity Protection guards most of /usr.  CI runners
+# have it off, so this only shows the copy works; rootless.conf above
+# shows what a Mac with it on allows.)
 (cd "$P" && find . -type f -not -path './Library/*' | sed 's|^\.||') | while IFS= read -r f; do
     if sudo mkdir -p "$(dirname "$f")" 2>/dev/null && sudo cp "$P$f" "$f" 2>"$WORK/cp.err"; then
         echo "$f: written"
@@ -208,7 +212,7 @@ while IFS=$'\t' read -r name nick; do
     lpstat -l -p "$q" 2>/dev/null | sed -n '1,4p' | sed 's/^/   /'
     sudo lpadmin -x "$q"
     port=$((port + 1))
-done
+done < "$WORK/queues.txt"
 echo "-- filter messages and errors from cupsd (HP programs, sandbox, Rosetta):"
 sudo grep -E 'hpv1_' /var/log/cups/error_log 2>/dev/null \
     | grep -iE 'ERROR|crash|sandbox|deny|rosetta|oah|exited|stopped|signal|STATE:|Started filter|Started backend' \
