@@ -56,6 +56,26 @@ if [ -n "${HP_DMG:-}" ]; then
     P=$(find "$X" -maxdepth 2 -type d -name Payload | head -1)
     sudo ditto "$P/Library/Printers/hp" /Library/Printers/hp
     sudo chown -R root:wheel /Library/Printers/hp && sudo chmod -R go-w /Library/Printers/hp
+    # HP's printer files for the P1102w and the P1005, to make a page for each filter
+    for f in "$P"/Library/Printers/PPDs/Contents/Resources/*.gz; do
+        gzip -dc "$f" > "$B/cand.ppd" 2>/dev/null || continue
+        if [ ! -f "$B/p1102w.ppd" ] && grep -q 'P1102w' "$B/cand.ppd" && grep -q rastertozjs "$B/cand.ppd"; then
+            cp "$B/cand.ppd" "$B/p1102w.ppd"; echo "P1102w printer file: $(basename "$f")"
+        fi
+        if [ ! -f "$B/p1005.ppd" ] && grep -q 'P1005' "$B/cand.ppd" && grep -q rasterToHPZJS "$B/cand.ppd"; then
+            cp "$B/cand.ppd" "$B/p1005.ppd"; echo "P1005 printer file: $(basename "$f")"
+        fi
+    done
+    rm -f "$B/cand.ppd"
+    rm -rf "$X"; mkdir -p "$MNT"
+    hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$HP_DMG" || exit 1
+    PKG=$(find "$MNT" -maxdepth 2 -name '*.pkg' | head -1)
+    pkgutil --check-signature "$PKG" 2>&1 | grep -q "Status: signed Apple Software" || { echo "HP package not signed by Apple"; exit 1; }
+    pkgutil --expand-full "$PKG" "$X" > /dev/null || exit 1
+    hdiutil detach -quiet "$MNT"
+    P=$(find "$X" -maxdepth 2 -type d -name Payload | head -1)
+    sudo ditto "$P/Library/Printers/hp" /Library/Printers/hp
+    sudo chown -R root:wheel /Library/Printers/hp && sudo chmod -R go-w /Library/Printers/hp
     # HP's printer file for the P1102w, to make a page for its filter
     for f in "$P"/Library/Printers/PPDs/Contents/Resources/*.gz; do
         if gzip -dc "$f" | grep -q 'P1102w' && gzip -dc "$f" | grep -q rastertozjs; then
@@ -73,25 +93,33 @@ if [ -n "${HP_DMG:-}" ]; then
     run hp-rasterToHPZJS-usage 300 "$ZJS"
     run hp-rastertozjs-usage 300 "$P1100"
 
-    # A real page for the P1102w: HP's filter under Rosetta, then in hpv1-x86; the printer
+    # A real page for each printer: HP's filter under Rosetta, then in hpv1-x86; the printer
     # data must be the same byte for byte.
-    if [ -f "$B/p1102w.ppd" ]; then
-        cupsfilter -p "$B/p1102w.ppd" -m application/vnd.cups-raster -o media=Letter -o page-ranges=1 \
-            tests/testpage.pdf > "$B/p1102w.ras" 2> "$B/p1102w-raster.log" < /dev/null
-        ls -l "$B/p1102w.ras"
-        export PPD=$B/p1102w.ppd DEVICE_URI=file:///dev/null CONTENT_TYPE=application/vnd.cups-raster \
+    page_test() {   # name filter
+        local n=$1 f=$2
+        [ -f "$B/$n.ppd" ] || { echo "FAIL: no printer file for $n"; FAILS=$((FAILS+1)); return; }
+        cupsfilter -p "$B/$n.ppd" -m application/vnd.cups-raster -o media=Letter -o page-ranges=1 \
+            tests/testpage.pdf > "$B/$n.ras" 2> "$B/$n-raster.log" < /dev/null
+        ls -l "$B/$n.ras"
+        export PPD=$B/$n.ppd DEVICE_URI=file:///dev/null CONTENT_TYPE=application/vnd.cups-raster \
             FINAL_CONTENT_TYPE=printer/hp PRINTER=test
-        t0=$SECONDS
-        limit 600 arch -x86_64 "$P1100" 1 test test 1 media=Letter "$B/p1102w.ras" \
-            > "$B/p1102w-rosetta.prn" 2> "$B/p1102w-rosetta.err" < /dev/null 3>&-
-        echo "Rosetta: exit $? in $((SECONDS - t0)) s, $(wc -c < "$B/p1102w-rosetta.prn") bytes"
-        run hp-p1102w-page 1200 "$P1100" 1 test test 1 media=Letter "$B/p1102w.ras"; rc=$?
-        a=$(shasum -a 256 < "$B/p1102w-rosetta.prn"); b=$(shasum -a 256 < "$B/hp-p1102w-page.out")
-        echo "Rosetta $a"; echo "hpv1-x86 $b ($(wc -c < "$B/hp-p1102w-page.out") bytes)"
-        if [ $rc = 0 ] && [ "$a" = "$b" ] && [ -s "$B/p1102w-rosetta.prn" ]; then echo "PASS: P1102w page same as Rosetta"
-        else echo "FAIL: P1102w page ($rc)"; FAILS=$((FAILS+1)); fi
+        local t0=$SECONDS
+        limit 600 arch -x86_64 "$f" 1 test test 1 media=Letter "$B/$n.ras" \
+            > "$B/$n-rosetta.prn" 2> "$B/$n-rosetta.err" < /dev/null 3>&-
+        echo "Rosetta: exit $? in $((SECONDS - t0)) s, $(wc -c < "$B/$n-rosetta.prn") bytes"
+        run "hp-$n-page" 1200 "$f" 1 test test 1 media=Letter "$B/$n.ras"; local rc=$?
+        local a b
+        a=$(shasum -a 256 < "$B/$n-rosetta.prn"); b=$(shasum -a 256 < "$B/hp-$n-page.out")
+        echo "Rosetta $a"; echo "hpv1-x86 $b ($(wc -c < "$B/hp-$n-page.out") bytes)"
+        if [ $rc = 0 ] && [ "$a" = "$b" ] && [ -s "$B/$n-rosetta.prn" ]; then echo "PASS: $n page same as Rosetta"
+        else
+            echo "FAIL: $n page ($rc)"; FAILS=$((FAILS+1))
+            cmp "$B/$n-rosetta.prn" "$B/hp-$n-page.out" | head -3
+        fi
         unset PPD DEVICE_URI CONTENT_TYPE FINAL_CONTENT_TYPE PRINTER
-    fi
+    }
+    page_test p1102w "$P1100"
+    page_test p1005 "$ZJS"
 fi
 echo "failures: $FAILS"
 exit $FAILS
