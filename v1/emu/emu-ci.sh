@@ -171,7 +171,17 @@ if [ -n "${HP_DMG:-}" ]; then
         grep -q "$n-filter" "$B/$n-cups-emu.log" || { echo "HP's filter did not run in hpv1-x86"; ran=no; }
         if [ $ran = yes ] && [ "$a" = "$b" ] && [ "$(wc -c < "$B/$n-cups-rosetta.prn")" -gt 10000 ]; then echo "PASS: $n page through CUPS same as Rosetta"
         else echo "FAIL: $n page through CUPS"; FAILS=$((FAILS+1)); cmp "$B/$n-cups-rosetta.prn" "$B/$n-cups-emu.prn" | head -3
-             echo "-- emulator errors:"; cat /tmp/hpv1-x86-errors.log 2>/dev/null; fi
+             echo "-- emulator errors:"; cat /tmp/hpv1-x86-errors.log 2>/dev/null
+             echo "-- system log about it:"
+             log show --last 3m --style compact --predicate 'eventMessage CONTAINS[c] "hpv1" OR process CONTAINS[c] "hpv1" OR process == "cupsfilter" OR process == "sandboxd" OR process == "kernel" AND eventMessage CONTAINS[c] "deny"' 2>/dev/null | tail -40
+             echo "-- the wrapper by hand, 5 times:"
+             for i in 1 2 3 4 5; do "$d/$n-filter" > /dev/null 2> "$B/$n-hand.err" < /dev/null; echo "exit $?: $(grep -v '^DEBUG' "$B/$n-hand.err" | head -2 | tr '\n' ' ')"; done
+             echo "-- cupsfilter once more:"
+             limit 700 cupsfilter -e -p "$B/$n-emu.ppd" -m printer/foo -o media=Letter -o page-ranges=1 tests/testpage.pdf \
+                 > "$B/$n-cups-emu2.prn" 2> "$B/$n-cups-emu2.log"
+             echo "exit $?, $(wc -c < "$B/$n-cups-emu2.prn") bytes, same as Rosetta: $(cmp -s "$B/$n-cups-rosetta.prn" "$B/$n-cups-emu2.prn" && echo yes || echo no)"
+             grep -v '^DEBUG' "$B/$n-cups-emu2.log" | head -8
+        fi
     }
     cups_test p1005 "$ZJS"
     # (not the P1102w: cupsfilter gives no DEVICE_URI, and HP's filter crashes without one, under
