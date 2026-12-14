@@ -29,7 +29,7 @@ run() {     # run NAME TIMEOUT PROGRAM ARGS...: run it under hpv1-x86, keep a tr
     local name=$1 secs=$2; shift 2
     echo "== $name"
     local t0=$SECONDS
-    limit "$secs" "$B/hpv1-x86" "$@" > "$B/$name.out" 2> "$B/$name.err" < /dev/null
+    HPV1_X86_STATS=1 limit "$secs" "$B/hpv1-x86" "$@" > "$B/$name.out" 2> "$B/$name.err" < /dev/null
     local rc=$?
     echo "exit $rc in $((SECONDS - t0)) s; stdout:"
     # a traced second run when the first failed (shorter, a trace slows it down a lot)
@@ -133,7 +133,7 @@ if [ -n "${HP_DMG:-}" ]; then
         [ -f "$B/$n.ppd" ] || { echo "FAIL: no printer file for $n"; FAILS=$((FAILS+1)); return; }
         sudo mkdir -p "$d"
         sudo install -m 755 "$B/hpv1-x86" "$d/hpv1-x86"
-        printf '#!/bin/sh\nexec %s/hpv1-x86 %s "$@"\n' "$d" "$f" | sudo tee "$d/$n-filter" > /dev/null
+        printf '#!/bin/sh\nHPV1_X86_STATS=1; export HPV1_X86_STATS\nexec %s/hpv1-x86 %s "$@"\n' "$d" "$f" | sudo tee "$d/$n-filter" > /dev/null
         sudo chmod 755 "$d/$n-filter"; sudo chown -R root:wheel "$d"
         sed "s#$f#$d/$n-filter#g" "$B/$n.ppd" > "$B/$n-emu.ppd"
         grep -n "cupsFilter" "$B/$n-emu.ppd"
@@ -160,5 +160,6 @@ if [ -n "${HP_DMG:-}" ]; then
     # (not the P1102w: cupsfilter gives no DEVICE_URI, and HP's filter crashes without one, under
     # Rosetta as in hpv1-x86; the page above, with DEVICE_URI set, covers it)
 fi
+echo "-- where the time went:"; grep -h "hpv1-x86 stats" "$B"/*.err "$B"/*-cups-emu.log 2>/dev/null
 echo "failures: $FAILS"
 exit $FAILS

@@ -59,6 +59,20 @@ extern char **environ;
 /* ---------- logging ---------- */
 
 static int trace;
+/* HPV1_X86_STATS=1: where the time went, printed at the end */
+static int stats;
+static struct { uint64_t t0, emu_ns, host_ns, gilwait_ns, starts, syscalls, forgets, forget_pages, faultmaps, preempts; } st;
+static uint64_t stat_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static void print_stats(void)
+{
+    if (!stats) return;
+    uint64_t total = stat_ns() - st.t0;
+    fprintf(stderr, "hpv1-x86 stats: %.2f s in all; Intel code %.2f s (%llu runs), system calls %.2f s (%llu), "
+            "waiting for the lock %.2f s, %llu forgets (%llu pages), %llu maps on fault, %llu switches\n",
+            total / 1e9, st.emu_ns / 1e9, (unsigned long long)st.starts, st.host_ns / 1e9,
+            (unsigned long long)st.syscalls, st.gilwait_ns / 1e9, (unsigned long long)st.forgets,
+            (unsigned long long)st.forget_pages, (unsigned long long)st.faultmaps, (unsigned long long)st.preempts);
+}
 
 static void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 static void die(const char *fmt, ...)
@@ -305,6 +319,7 @@ static void uc_forget_now(uint64_t start, uint64_t end)
 {
     start = DOWN(start, GPAGE);
     end = UP(end, GPAGE);
+    if (stats) { st.forgets++; st.forget_pages += (end - start) / GPAGE; }
     uc_mem_region *regs;
     uint32_t n;
     if (uc_mem_regions(uc, &regs, &n) == UC_ERR_OK) {
@@ -357,6 +372,7 @@ static bool map_on_fault(uint64_t addr, int access)
     }
     uint32_t up = UC_PROT_READ | UC_PROT_EXEC | ((p & VM_PROT_WRITE) ? UC_PROT_WRITE : 0);
     uc_err err = uc_mem_map_ptr(uc, start, end - start, up, (void *)start);
+    if (stats) st.faultmaps++;
     if (err) {
         TRACE("map %#llx-%#llx for %#llx failed: %s\n", (unsigned long long)start,
               (unsigned long long)end, (unsigned long long)addr, uc_strerror(err));
@@ -622,6 +638,7 @@ static struct tstate *gil_holder;
 
 static void gil_lock(void)
 {
+    uint64_t gw0 = stats ? stat_ns() : 0;
     pthread_mutex_lock(&gil_m);
     uint64_t t = gil_next++;
     gil_waiting++;
@@ -630,6 +647,7 @@ static void gil_lock(void)
     gil_holder = ts;
     gil_since = now_ns();
     pthread_mutex_unlock(&gil_m);
+    if (stats) st.gilwait_ns += stat_ns() - gw0;
     if (ts->npending_ && ts->running_) uc_emu_stop(ts->uc_);   /* another thread changed memory */
 }
 
@@ -676,6 +694,7 @@ struct hostret { uint64_t x0, x1; bool err; };
 static struct hostret host_call(long num, const uint64_t a[8])
 {
     if (ts) { ts->last_sc = num; ts->last_a0 = a[0]; ts->last_a1 = a[1]; ts->in_host = true; }
+    uint64_t hc0 = stats ? stat_ns() : 0;
     register uint64_t x0 __asm__("x0") = a[0];
     register uint64_t x1 __asm__("x1") = a[1];
     register uint64_t x2 __asm__("x2") = a[2];
@@ -693,6 +712,7 @@ static struct hostret host_call(long num, const uint64_t a[8])
                      : "memory", "cc", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x17");
     struct hostret r = { x0, x1, num > 0 && carry };
     if (ts) ts->in_host = false;
+    if (stats) { st.host_ns += stat_ns() - hc0; st.syscalls++; }
     return r;
 }
 
@@ -1284,6 +1304,7 @@ static void hook_syscall(uc_engine *u, void *user)
         switch (num) {
         case 1:                                 /* exit */
             TRACE("exit(%d)\n", (int)a[0]);
+            print_stats();
             fflush(stderr);
             _exit((int)a[0]);
         case 46: {                              /* sigaction: keep it to ourselves */
@@ -1577,6 +1598,7 @@ static void on_alarm(int sig)
     }
     n = snprintf(b, sizeof b, "  lock holder %p, waiting %d\n", (void *)gil_holder, (int)gil_waiting);
     write(2, b, (size_t)n);
+    print_stats();
     _exit(142);
 }
 
@@ -1585,6 +1607,7 @@ int main(int argc, char **argv)
     int argi = 1;
     if (argi < argc && strcmp(argv[argi], "-t") == 0) { trace = 1; argi++; }
     if (getenv("HPV1_X86_TRACE")) trace = 1;
+    if (getenv("HPV1_X86_STATS")) { stats = 1; st.t0 = stat_ns(); }
     if (argi >= argc) {
         fprintf(stderr, "usage: hpv1-x86 [-t] PROGRAM [ARG...]\n");
         return 2;
@@ -1674,7 +1697,9 @@ static void run_guest(uint64_t pc)
         for (int i = 0; i < npending; i++) uc_forget_now(pending[i].start, pending[i].end);
         npending = 0;
         running = true;
+        uint64_t e0 = stats ? stat_ns() : 0;
         err = uc_emu_start(uc, pc, 0, 0, 0);
+        if (stats) { st.emu_ns += stat_ns() - e0; st.starts++; }
         running = false;
         uc_reg_read(uc, UC_X86_REG_RIP, &pc);
         bool had_pending = npending > 0;
@@ -1692,6 +1717,7 @@ static void run_guest(uint64_t pc)
         }
         if (ts->preempt) {
             ts->preempt = false;
+            if (stats) st.preempts++;
             gil_unlock();
             sched_yield();
             gil_lock();
@@ -1704,6 +1730,7 @@ static void run_guest(uint64_t pc)
     char why[128];
     snprintf(why, sizeof why, "the Intel code stopped: %s", uc_strerror(err));
     dump_state(why);
+    print_stats();
     fflush(stderr);
     /* end the way the program would have on a Mac: killed by the signal (CUPS reports it as a crash) */
     int sig = 0;
