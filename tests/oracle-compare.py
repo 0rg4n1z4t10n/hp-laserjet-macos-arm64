@@ -211,6 +211,19 @@ for i, (fa, fb) in enumerate(zip(hp_imgs, us_imgs), 1):
                % (100 * agree, 100 * near.sum() / max(ink.sum(), 1)))
     out.append("  darkness per 1/37 inch block: mean difference %.4f, worst %.4f"
                % (bd.mean(), bd.max() if bd.size else 0))
+    # Tone: for areas of even gray in HP's output, how dark ours is.  Blocks
+    # of 1/37 inch grouped by HP's darkness; only groups with many blocks
+    # (the gray steps on page 2) are shown.
+    if ba.size:
+        bins = np.round(ba * 20) / 20
+        tone = []
+        for v in np.unique(bins):
+            if 0.02 < v < 0.98:
+                sel = bins == v
+                if sel.sum() >= 200:
+                    tone.append("%.2f->%.2f" % (ba[sel].mean(), bb[sel].mean()))
+        if tone:
+            out.append("  gray tone, HP -> ours (share of the area inked): " + " ".join(tone))
     dots.append("p%d %.1f%% same, darkness diff %.3f/%.3f" % (i, 100 * agree, bd.mean(), bd.max() if bd.size else 0))
 if len(hp_imgs) != len(us_imgs):
     problems.append("decoded page images: HP %d, ours %d" % (len(hp_imgs), len(us_imgs)))
