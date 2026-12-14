@@ -71,7 +71,7 @@ if let path = env["PPD"] {
     ppd = ppdOpenFile(path)
     if let ppd = ppd {
         ppdMarkDefaults(ppd)
-        cupsMarkOptions(ppd, numOptions, options)
+        _ = cupsMarkOptions(ppd, numOptions, options)
     } else {
         msg("WARNING", "Unable to open PPD file \(path)")
     }

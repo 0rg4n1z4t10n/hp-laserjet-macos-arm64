@@ -1,6 +1,6 @@
 # foo2zjs tools
 
-Copied unchanged from foo2zjs, https://github.com/OpenPrinting/foo2zjs at
+Copied from foo2zjs, https://github.com/OpenPrinting/foo2zjs at
 commit 3bab462024694eb292d9f6a9ea8db97c9db9a342, by Rick Richardson and
 contributors. foo2zjs is distributed under the GNU General Public License,
 version 2 or later (see the foo2zjs README; `zjsdecode.c` and
@@ -13,3 +13,9 @@ are covered by the package-wide statement).
 
 No firmware, colour profiles or other non-free files from foo2zjs are
 included here.
+
+Local change: `zjsdecode.c` and `xqxdecode.c` have a small `pjl_magic_next`
+helper so the PJL header loop stops at the stream's magic number (directly
+or after a UEL). HP's own drivers write PJL lines that the original
+exact-match checks don't recognise, and the decoders then read the binary
+stream as text. The rest of both files is unchanged.

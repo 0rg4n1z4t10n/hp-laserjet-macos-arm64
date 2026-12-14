@@ -10,10 +10,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   # Reference implementation for the golden tests.
   FOO2ZJS_SHA: 3bab462024694eb292d9f6a9ea8db97c9db9a342

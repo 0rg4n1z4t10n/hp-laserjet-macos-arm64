@@ -149,6 +149,42 @@ proff(int curOff)
 	printf("%6x:    ", curOff);
 }
 
+/*
+ * hpjbig change: stop reading the PJL header when the next bytes are the
+ * stream's magic number, either directly or after a UEL.  HP's own drivers
+ * write PJL that the exact-match checks below don't recognise.
+ * Returns 1 when the magic is next (after skipping a UEL), 0 otherwise.
+ */
+static int
+pjl_magic_next(FILE *fp, int *curOff)
+{
+    char	peek[13];
+    long	pos = ftell(fp);
+    size_t	n;
+    int		k;
+    static const char *magics[] = { "JZJZ", "ZJZJ", ",XQX", "XQX,", NULL };
+
+    if (pos < 0)
+	return 0;
+    n = fread(peek, 1, sizeof(peek), fp);
+    fseek(fp, pos, SEEK_SET);
+    for (k = 0; magics[k]; ++k)
+    {
+	if (n >= 4 && memcmp(peek, magics[k], 4) == 0)
+	    return 1;
+	if (n >= 13 && memcmp(peek, "\033%-12345X", 9) == 0
+		    && memcmp(peek + 9, magics[k], 4) == 0)
+	{
+	    proff(*curOff);
+	    printf("\\033%%-12345X\n");
+	    fseek(fp, pos + 9, SEEK_SET);
+	    *curOff += 9;
+	    return 1;
+	}
+    }
+    return 0;
+}
+
 void
 decode(FILE *fp)
 {
@@ -271,7 +307,7 @@ decode(FILE *fp)
     {
 	char	buf[1024];
 
-	while (fgets(buf, sizeof(buf), fp))
+	while (!pjl_magic_next(fp, &curOff) && fgets(buf, sizeof(buf), fp))
 	{
 	    if (PrintOffset)
 		printf("%d:	", curOff);
