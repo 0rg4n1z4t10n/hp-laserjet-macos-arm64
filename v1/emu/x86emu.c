@@ -352,8 +352,14 @@ static bool hook_fault(uc_engine *u, uc_mem_type type, uint64_t addr, int size, 
     }
     uint64_t rip;
     uc_reg_read(uc, UC_X86_REG_RIP, &rip);
-    fprintf(stderr, "hpv1-x86: bad memory access (%d) at %#llx from %#llx\n", type,
-            (unsigned long long)addr, (unsigned long long)rip);
+    mach_vm_address_t ra = addr; mach_vm_size_t rs = 0; vm_region_basic_info_data_64_t bi;
+    mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t on;
+    kern_return_t kr = mach_vm_region(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on);
+    uint8_t *gs = gprot_slot(addr, false);
+    fprintf(stderr, "hpv1-x86: bad memory access (%d) at %#llx from %#llx; host region %s%#llx-%#llx prot %d, "
+            "Intel page prot %d, ours %d\n", type, (unsigned long long)addr, (unsigned long long)rip,
+            kr ? "none, next " : "", (unsigned long long)ra, (unsigned long long)(ra + rs),
+            kr ? -1 : bi.protection, gs ? *gs : -1, is_owned(addr));
     return false;
 }
 
@@ -997,7 +1003,10 @@ static void hook_syscall(uc_engine *u, void *user)
             r0 = hr.x0; r1 = hr.x1; err = hr.err;
         }
         if (trace) {
-            if (num == 5 || num == 33 || num == 338 || num == 339 || num == 340 || num == 463 || num == 169)  /* open, access, stat... */
+            if (num == 463 || num == 464 || num == 466 || num == 469 || num == 470 || num == 476)   /* openat, fstatat, ... */
+                TRACE("%s(%d, \"%s\", %#llx) = %s%#llx\n", unix_name(num), (int)a[0], (const char *)(uintptr_t)a[1],
+                      (unsigned long long)a[2], err ? "error " : "", (unsigned long long)r0);
+            else if (num == 5 || num == 33 || num == 338 || num == 340 || num == 398)  /* open, access, stat... */
                 TRACE("%s(\"%s\", %#llx, %#llx) = %s%#llx\n", unix_name(num), (const char *)(uintptr_t)a[0],
                       (unsigned long long)a[1], (unsigned long long)a[2], err ? "error " : "", (unsigned long long)r0);
             else if (num == 274)
