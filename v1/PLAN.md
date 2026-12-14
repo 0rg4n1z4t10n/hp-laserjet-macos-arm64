@@ -81,31 +81,51 @@ one more year, and needs a plan for after.
    there.  It is the only place that has to change when Rosetta goes away,
    and the place for fixes where HP's code meets newer macOS (we fix those
    around HP's program, never inside it).
-3. **After Rosetta** (macOS 28, or a Mac without it), the launcher picks
-   the best native program for that printer:
-   - ZjStream LaserJets: v0's filter, which already matches HP dot for dot.
-   - PostScript printers: macOS prints PostScript itself; only HP's
-     finishing extras in `hpPostProcessing` would be lost.
-   - Others: a native replacement where a free one exists, or a clear
-     "needs Rosetta" message.  See "Emulation" for why an emulator is not
-     the general answer.
+3. **After Rosetta** (macOS 28, or a Mac without it), the launcher starts
+   HP's same program in our emulator, `hpv1-x86` (see "Emulation").  v0's
+   native filter stays as the last resort for the ZjStream LaserJets.
 4. **HP Utility, the Professional Utilities, the PDEs and the scanner
    modules** are Intel apps and plug-ins: they work under Rosetta until it
    goes.  v0's Printer Utility already covers the P1100 and M1130 families.
 
 ## Emulation (no Rosetta)
 
-An emulator like Unicorn only runs the processor's instructions.  To run
-HP's programs it would also have to supply everything macOS gives an Intel
-program: the system libraries (Objective-C, Foundation, AppKit,
-CoreGraphics, IOKit, libcups) and the kernel's interface.  Only 2 of HP's 34
-CUPS programs avoid Objective-C, and v0 already replaces both.  The rest
-would need Apple's own Intel system libraries (today an 880 MB cache that
-macOS ships for Rosetta, which we may not redistribute and which may not
-ship after Rosetta) plus an emulation of the macOS kernel interface: a
-project the size of Rosetta or Darling.  QEMU's user mode, which does this
-on Linux, does not exist for macOS.  So the honest fallback is native code
-per family (as v0 did), not one emulator for all.
+Pedro's decision (2026-12-14): build an emulator, the way Rosetta does it.
+`v1/emu/x86emu.c` builds `hpv1-x86`, an arm64 program that runs an Intel
+macOS program:
+
+- **Processor:** Unicorn 2.1.4 (QEMU's x86_64 translator as a library, GPL
+  v2), as a Nehalem-class CPU with SSE up to 4.2 (no AVX, which Unicorn
+  can't run).  Intel code sees the same memory addresses we do.
+- **Libraries:** nothing of Apple's or HP's is copied.  `hpv1-x86` loads the
+  Mac's own Intel `/usr/lib/dyld` and tells it to map the Mac's own Intel
+  library cache (`DYLD_SHARED_REGION=private`); dyld then loads libSystem,
+  Objective-C, Foundation and the rest exactly as on an Intel Mac.  Both are
+  on every Mac with macOS 15 and 26, Rosetta installed or not, and readable
+  inside CUPS's sandbox (checked on CI with `v1/emu/envcheck.c`).
+- **Kernel:** Intel system calls go to the arm64 kernel unchanged where they
+  mean the same thing (most of them).  The emulator steps in for memory
+  (4 KB Intel pages on 16 KB Apple pages, no executable host memory),
+  the Intel commpage, CPU questions (`sysctl hw.*`), signals,
+  and the few Mach calls the arm64 kernel refuses.
+- **Old programs:** HP's filters are not position independent and must sit
+  at 0x100000000, which arm64 processes can't use; `hpv1-x86` keeps their
+  copy elsewhere and shows it to the Intel code at its own address.
+- **Code signing:** the Mac never runs Intel code itself, so no Intel code
+  needs signing; only `hpv1-x86` is signed (with the JIT entitlement if the
+  installed CUPS sandbox wants it).
+- **Licences:** HP's programs run inside our GPL emulator process, the way
+  QEMU or Wine run other people's programs: the emulator is GPL, the
+  programs keep their own licence, and neither is linked into the other.
+- **Not yet:** threads (libdispatch thread pools), starting other programs,
+  and delivering signals.  These come as HP's programs need them.
+- **After macOS 27:** if Apple stops shipping the Intel library cache, the
+  next step is thunks (Intel calls into native arm64 libraries, as box64 and
+  FEX do), starting with the few libraries HP's filters use.
+
+Progress is checked on CI (`.github/workflows/v1-emu.yml`) with small Intel
+test programs and HP's own filters from Apple's package, compared byte for
+byte with Rosetta.
 
 ## Testing
 
