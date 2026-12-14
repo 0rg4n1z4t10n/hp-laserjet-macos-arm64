@@ -219,19 +219,31 @@ paper source, print density 1–5, EconoMode (toner saving) and halftoning:
 
 ## Printer status and supply levels
 
-- **Out of paper, paper jam, door open:** while a job prints, the driver
-  reads the status the printer sends back (as HP's driver did) and macOS
-  shows it on the job, for example "Out of paper". The job carries on by
-  itself once you load paper. The driver waits for the printer to say the
-  job is done, so a problem on the last page shows up too.
+- **Out of paper, paper jam, door open, toner:** while a job prints, the
+  driver reads the status the printer sends back and sets the same printer
+  states HP's driver set for that model, so Print Center shows the same
+  alerts, for example "Out of paper". HP had two sets of rules, and the
+  driver follows the one HP used for each model:
+  - P1100, P1560, P1600 series and the M1130/M1210 MFPs: out of paper,
+    manual feed or manual duplex (load paper), cover open or cartridge
+    missing, paper jam, and internal engine errors, each with HP's message.
+    A new state replaces the one before it.
+  - P1005 to P1009, P1505, M1005, M1120, P2014, 1022, M1319f, P2035: out
+    of paper, paper jam, cover open, toner low and toner out, plus HP's
+    "other" alerts for codes it didn't name. States add up until the
+    printer says it's ready again.
+
+  The job carries on by itself once you fix the problem. The driver waits
+  for the printer to say the job is done, so a problem on the last page
+  shows up too. These states were checked in CI against a simulated
+  printer that reports them; see `tests/listen.py`.
 - **Toner level:** for the P1100, P1560 and P1600 series and the
   M1130/M1210 MFPs, Printers & Scanners > the printer > Options & Supplies >
   Supply Levels shows the toner left, read from the printer the way HP's
   driver did. Many third-party cartridges don't report a level; macOS then
   shows it as unknown. To see what the printer says, run
   `/Library/Printers/hpjbig/filter/commandtohpjbig --report -v` with the
-  printer on USB. A printer added before this version needs to be deleted
-  and added again for this.
+  printer on USB.
 - The P1005 family and the other models don't report supply levels yet.
 
 ## Remove

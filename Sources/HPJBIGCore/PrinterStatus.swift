@@ -6,7 +6,8 @@
 //   status (USTATUS DEVICE/JOB/PAGE), read the replies on the CUPS back
 //   channel and wrote "STATE: +media-empty-error", "+media-jam-error",
 //   "+toner-empty-error" and the like.  Our job header asks for the same
-//   status; `PJLStatusReader` reads it.
+//   status; `PJLStateTracker` turns it into the same lines.  HP had two
+//   ways of doing this, one per filter (`HPStatusStyle`).
 // - For supply levels HP's usbink (P1100/P1560/P1600, M1130/M1210) fetched
 //   /DevMgmt/ConsumableConfigDyn.xml from the printer's settings interface
 //   and wrote "ATTR: marker-levels=...".  `parseSupplies` reads that page.
@@ -151,6 +152,58 @@ public func pjlCondition(_ code: Int) -> PJLCondition {
     }
 }
 
+/// Which of HP's two filters a model used, and so how HP reported its
+/// state (the PPD's *hpjbigStatus).
+public enum HPStatusStyle: String {
+    /// rastertozjs, for the P1100, P1560, P1600, M1130 and M1210 families:
+    /// HP's status table (`hpStatusTable`).  Each listed code replaced the
+    /// reasons before it, and showed a message.
+    case p1100
+    /// rasterToHPZJS and commandToHPZJS (hplaserjetzjs.bundle), for the
+    /// 1022, M1319f, P2035, P1005 to P1009, P1505, M1005, M1120 and P2014:
+    /// `hpzjsReasons`.  Reasons added up until the printer said it was
+    /// ready, which cleared the errors; the rest stayed until the job ended.
+    case hpzjs
+
+    /// Old PPDs without *hpjbigStatus: by protocol (only the LaserJet
+    /// Professional M1130/M1210 MFPs, which speak XQX, break this rule).
+    public static func forProtocol(_ language: PrinterLanguage) -> HPStatusStyle {
+        language == .zjs ? .p1100 : .hpzjs
+    }
+}
+
+/// The printer-state-reasons rasterToHPZJS and commandToHPZJS gave each PJL
+/// status code (their printerStateReasonsForCode: method, read from HP's
+/// programs in CI by scripts/hp-objc-methods.py).  Full keywords; one
+/// without a suffix is a report, which Print Center doesn't show as an alert.
+public func hpzjsReasons(_ code: Int) -> [String] {
+    // HP's toner codes: offsets 0-3 and 9-12 from 10200, 10300, 40200, 40300
+    func tonerBits(_ base: Int) -> Bool {
+        let o = code - base
+        return o >= 0 && o <= 12 && (0x1e0f >> o) & 1 == 1
+    }
+    switch code {
+    case 10006: return ["toner-low-warning"]
+    case _ where tonerBits(10200): return ["toner-low-warning"]
+    case _ where tonerBits(10300): return ["toner-empty-error"]
+    case 40021: return ["cover-open-error"]
+    case 40022: return ["media-jam-error"]
+    case 40038: return ["toner-empty-error"]
+    case _ where tonerBits(40200): return ["toner-low-warning"]
+    case _ where tonerBits(40300): return ["toner-empty-error"]
+    case 40800..<40808: return ["toner-low-warning"]
+    case 40900..<40908: return ["toner-empty-error"]
+    default: break
+    }
+    switch code {
+    case 20000...27999: return ["other-warning", "com.hp.\(code)-warning"]
+    case 40000...40999: return ["other-error", "com.hp.\(code)-error"]
+    case 41000...41999: return ["media-empty-error"]
+    case 42000...42999, 44000...44999: return ["media-jam-error"]
+    default: return ["other", "com.hp.\(code)"]
+    }
+}
+
 /// Follows the printer's state during a job and says which "STATE:" lines
 /// to write: the reasons it sets and clears are only the ones it set itself.
 public struct PJLStateTracker {
@@ -158,12 +211,14 @@ public struct PJLStateTracker {
     public private(set) var jobEnded = false
     public private(set) var stopped = false               // an error reason is set now
     var lastCode = 0
-    public init() {}
+    public let style: HPStatusStyle
+    public init(style: HPStatusStyle = .p1100) { self.style = style }
 
     /// The stderr lines (without newline) for one reply.
     public mutating func handle(_ m: PJLMessage) -> [String] {
         if m.isJobEnd { jobEnded = true }
         guard m.isDeviceStatus, let code = m.code else { return [] }
+        if style == .hpzjs { return handleHPZJS(code) }
         var want = reasons.filter { $0.hasSuffix("-warning") }   // warnings stay until "ready"
         var lines: [String] = []
         switch pjlCondition(code) {
@@ -183,6 +238,24 @@ public struct PJLStateTracker {
             lines.append("INFO: " + msg)
         }
         lastCode = code
+        return apply(want, lines)
+    }
+
+    /// As rasterToHPZJS did (its handleDeviceStatusResponse:): "ready"
+    /// (10001, 10003, 10023) clears the errors it set; code 0 does nothing;
+    /// any other code adds its reasons to those already set.
+    mutating func handleHPZJS(_ code: Int) -> [String] {
+        switch code {
+        case 0: return []
+        case 10001, 10003, 10023:
+            return apply(reasons.filter { !$0.hasSuffix("-error") }, [])
+        default:
+            return apply(reasons.union(hpzjsReasons(code)), [])
+        }
+    }
+
+    mutating func apply(_ want: Set<String>, _ lines: [String]) -> [String] {
+        var lines = lines
         let gone = reasons.subtracting(want).sorted()
         let new = want.subtracting(reasons).sorted()
         if !gone.isEmpty { lines.append("STATE: -" + gone.joined(separator: ",")) }

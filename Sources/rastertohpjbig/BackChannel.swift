@@ -11,7 +11,7 @@ import HPJBIGCore
 
 final class BackChannelStatus {
     private let lock = NSLock()
-    private var tracker = PJLStateTracker()
+    private var tracker: PJLStateTracker
     private var splitter = PJLReplySplitter()
     private var gotData = false
     private var lastData = time(nil)
@@ -27,10 +27,12 @@ final class BackChannelStatus {
         return kind == S_IFIFO || kind == S_IFSOCK
     }()
 
+    private init(style: HPStatusStyle) { tracker = PJLStateTracker(style: style) }
+
     /// Nil when there is no back channel (the filter run by hand or in tests).
-    static func start() -> BackChannelStatus? {
+    static func start(style: HPStatusStyle) -> BackChannelStatus? {
         guard present else { return nil }
-        let s = BackChannelStatus()
+        let s = BackChannelStatus(style: style)
         let t = Thread { s.loop() }
         t.stackSize = 1 << 20
         t.start()

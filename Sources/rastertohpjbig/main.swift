@@ -100,7 +100,10 @@ var settings = JobSettings()
 settings.load(protocolAttr: ppdAttr("hpjbigProtocol"), firmwareAttr: ppdAttr("hpjbigFirmware"),
               halftoneAttr: ppdAttr("hpjbigHalftone"),
               jobOption: jobOption, option: option)
-msg("DEBUG", "rastertohpjbig \(version): protocol=\(settings.language.name) density=\(settings.density) "
+// How HP's filter for this model reported the printer's state.
+let statusStyle = ppdAttr("hpjbigStatus").flatMap(HPStatusStyle.init(rawValue:))
+    ?? HPStatusStyle.forProtocol(settings.language)
+msg("DEBUG", "rastertohpjbig \(version): protocol=\(settings.language.name) status=\(statusStyle.rawValue) density=\(settings.density) "
     + "economode=\(settings.economode ? 1 : 0) media=\(settings.mediaType) source=\(settings.source)")
 
 // MARK: firmware
@@ -180,7 +183,7 @@ while !canceled() && cupsRasterReadHeader2(ras, &header) != 0 {
     page += 1
     if page == 1 {
         maybeSendFirmware()
-        status = BackChannelStatus.start()
+        status = BackChannelStatus.start(style: statusStyle)
         writer.startDocument(dateTime: dateTime())
         write(writer.take())
     }

@@ -158,6 +158,52 @@ final class StatusTests: XCTestCase {
         }
     }
 
+    func testHPZJSReasons() {
+        // rasterToHPZJS's printerStateReasonsForCode:, code by code.
+        XCTAssertEqual(hpzjsReasons(10006), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(10200), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(10212), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(10204), ["other", "com.hp.10204"])
+        XCTAssertEqual(hpzjsReasons(10309), ["toner-empty-error"])
+        XCTAssertEqual(hpzjsReasons(40021), ["cover-open-error"])
+        XCTAssertEqual(hpzjsReasons(40022), ["media-jam-error"])
+        XCTAssertEqual(hpzjsReasons(40038), ["toner-empty-error"])
+        XCTAssertEqual(hpzjsReasons(40203), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(40310), ["toner-empty-error"])
+        XCTAssertEqual(hpzjsReasons(40807), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(40900), ["toner-empty-error"])
+        XCTAssertEqual(hpzjsReasons(40600), ["other-error", "com.hp.40600-error"])
+        XCTAssertEqual(hpzjsReasons(41002), ["media-empty-error"])
+        XCTAssertEqual(hpzjsReasons(41101), ["media-empty-error"])
+        XCTAssertEqual(hpzjsReasons(42000), ["media-jam-error"])
+        XCTAssertEqual(hpzjsReasons(44005), ["media-jam-error"])
+        XCTAssertEqual(hpzjsReasons(25000), ["other-warning", "com.hp.25000-warning"])
+        XCTAssertEqual(hpzjsReasons(50007), ["other", "com.hp.50007"])
+    }
+
+    func testHPZJSTracker() {
+        var tr = PJLStateTracker(style: .hpzjs)
+        var split = PJLReplySplitter()
+        func dev(_ code: Int) -> PJLMessage {
+            split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=\(code)\r\n\u{0c}".utf8))[0]
+        }
+        // Reasons add up: HP didn't clear one when the next came.
+        XCTAssertEqual(tr.handle(dev(10006)), ["STATE: +toner-low-warning"])
+        XCTAssertFalse(tr.stopped)
+        XCTAssertEqual(tr.handle(dev(41002)), ["STATE: +media-empty-error"])
+        XCTAssertTrue(tr.stopped)
+        XCTAssertEqual(tr.handle(dev(40021)), ["STATE: +cover-open-error"])
+        XCTAssertEqual(tr.handle(dev(41101)), [])
+        // Ready clears the errors, not the warning.
+        XCTAssertEqual(tr.handle(dev(10023)), ["STATE: -cover-open-error,media-empty-error"])
+        XCTAssertFalse(tr.stopped)
+        XCTAssertEqual(tr.handle(dev(10002)), ["STATE: +com.hp.10002,other"])
+        // The end of the job clears everything.
+        XCTAssertEqual(tr.clearAll(), ["STATE: -com.hp.10002,other,toner-low-warning"])
+        XCTAssertEqual(HPStatusStyle.forProtocol(.xqx), .hpzjs)
+        XCTAssertEqual(HPStatusStyle.forProtocol(.zjs), .p1100)
+    }
+
     func testSupplies() {
         let xml = Array("""
         <?xml version="1.0"?><ccdyn:ConsumableConfigDyn xmlns:ccdyn="x" xmlns:dd="y">
