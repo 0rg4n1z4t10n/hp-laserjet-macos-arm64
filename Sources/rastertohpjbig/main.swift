@@ -68,17 +68,17 @@ var options: UnsafeMutablePointer<cups_option_t>? = nil
 let numOptions = cupsParseOptions(args[5], 0, &options)
 var ppd: UnsafeMutablePointer<ppd_file_t>? = nil
 if let path = env["PPD"] {
-    ppd = ppdOpenFile(path)
+    ppd = PPD_openFile(path)
     if let ppd = ppd {
-        ppdMarkDefaults(ppd)
-        _ = cupsMarkOptions(ppd, numOptions, options)
+        PPD_markDefaults(ppd)
+        _ = PPD_markOptions(ppd, numOptions, options)
     } else {
         msg("WARNING", "Unable to open PPD file \(path)")
     }
 }
 
 func ppdAttr(_ name: String) -> String? {
-    guard let ppd = ppd, let a = ppdFindAttr(ppd, name, nil), let v = a.pointee.value else { return nil }
+    guard let ppd = ppd, let a = PPD_findAttr(ppd, name, nil), let v = a.pointee.value else { return nil }
     return String(cString: v)
 }
 
@@ -89,7 +89,7 @@ func jobOption(_ name: String) -> String? {
 
 func option(_ name: String) -> String? {
     if let v = jobOption(name) { return v }
-    guard let ppd = ppd, let c = ppdFindMarkedChoice(ppd, name) else { return nil }
+    guard let ppd = ppd, let c = PPD_findMarkedChoice(ppd, name) else { return nil }
     return withUnsafeBytes(of: c.pointee.choice) { buf in
         String(decoding: buf.prefix(while: { $0 != 0 }), as: UTF8.self)
     }
@@ -232,7 +232,7 @@ if page > 0 {
 }
 cupsRasterClose(ras)
 if fd != 0 { close(fd) }
-if let ppd = ppd { ppdClose(ppd) }
+if let ppd = ppd { PPD_close(ppd) }
 cupsFreeOptions(numOptions, options)
 if canceled() { exit(1) }
 msg("INFO", "Ready to print.")
