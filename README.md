@@ -188,7 +188,10 @@ Settings panes use (PreferencePanes) is deprecated by Apple.
 /Library/Printers/hpjbig/bin/hpjbig-wifi status               # network and IP address
 ```
 
-The printer only sees 2.4 GHz networks. Once it has an address, unplug USB
+The printer only sees 2.4 GHz networks, and can take up to 2 minutes to
+connect. If it saves the network but doesn't connect, `status` shows the
+printer's own reason (for example a password that doesn't match, or a
+network it can't find). Once it has an address, unplug USB
 and add it over Wi-Fi as in step 3 above. The printer's Wireless button also
 joins a router that supports WPS push-button setup.
 

@@ -38,7 +38,7 @@ func usage() -> Never {
       --pid 0xNNNN         pick the USB product id (default: any HP printer)
       --security wpa|wep|none   skip the scan that finds this
       --password-stdin     read the password from standard input
-      --wait SECONDS       after join, wait for an address (default 90)
+      --wait SECONDS       after join, wait for an address (default 120)
       -v                   show the HTTP requests (never the password)
 
     """.utf8))
@@ -102,11 +102,23 @@ func cmdStatus(_ c: LEDMClient) -> Int32 {
     print("Printer:       \(c.transport.whereDescription)")
     print("Wi-Fi adapter: \(ad.name) (radio \(ad.power.isEmpty ? "state unknown" : ad.power))")
     print("Network:       \(st.ssid.isEmpty ? "(none)" : st.ssid)"
-          + (st.ssid.isEmpty || usableIP(st.ip) ? "" : " (saved, not connected)"))
-    print("IP address:    \(st.ip.isEmpty ? "(none)" : st.ip)\(st.method.isEmpty ? "" : " (\(st.method))")")
+          + (st.ssid.isEmpty ? "" : usableIP(st.ip) ? " (connected)" : " (saved, not connected)"))
+    let how = st.ipSource == "Bonjour" ? "found by its network name" : st.method
+    print("IP address:    \(st.ip.isEmpty ? "(none)" : st.ip)\(how.isEmpty ? "" : " (\(how))")")
     if !st.gateway.isEmpty { print("Router:        \(st.gateway)") }
     if !st.host.isEmpty { print("Host name:     \(st.host)") }
+    if !st.ssid.isEmpty && !st.encryption.isEmpty {
+        print("Security:      \(st.encryption)" + (st.auth.isEmpty || st.auth == st.encryption ? "" : " / \(st.auth)"))
+    }
+    if !usableIP(st.ip) { printVSA(c.vsaCodes(ad)) }
     return 0
+}
+
+/// What the printer itself says about its Wi-Fi connection.
+func printVSA(_ codes: [VSACode]) {
+    for (n, v) in codes.enumerated() {
+        print((n == 0 ? "Printer says:  " : "               ") + v.message)
+    }
 }
 
 func cmdScan(_ c: LEDMClient) -> Int32 {
@@ -182,14 +194,17 @@ func cmdJoin(_ c: LEDMClient, ssid: String, security: String?, passwordStdin: Bo
             + "printer's full replies (never the password).\n").utf8))
         return 1
     }
-    print("The printer accepted the settings for \"\(ssid)\" and is joining it.")
+    print("The printer accepted the settings for \"\(ssid)\" (security \(last.encryption)) and is joining it.")
     if wait <= 0 {
         print("Run 'hpjbig-wifi status' in a minute to see its address.")
         return 0
     }
+    print("Waiting up to \(wait) seconds for it to connect (it can take 2 minutes)...")
     var t = 0
+    var blockedBefore: [VSACode] = []
     while t < wait {
         sleep(5)
+        t += 5
         let st = c.status(ad)
         if usableIP(st.ip) && st.ssid == ssid {
             print("Joined.  IP address: \(st.ip)")
@@ -198,16 +213,27 @@ func cmdJoin(_ c: LEDMClient, ssid: String, security: String?, passwordStdin: Bo
                   + "(for a P1102w: \"HP LaserJet Professional P1102w, hpjbig\").")
             return 0
         }
-        t += 5
+        // Stop early when the printer says twice in a row that it can't
+        // connect with these settings (a wrong password, for one).
+        let blocked = t >= 15 ? c.vsaCodes(ad).filter { $0.blocksJoining } : []
+        if !blocked.isEmpty && blocked == blockedBefore {
+            print("The printer could not connect to \"\(ssid)\":")
+            printVSA(blocked)
+            return 2
+        }
+        blockedBefore = blocked
+        if t % 30 == 0 { print("  still waiting (\(t) s)...") }
     }
-    print("The printer has not reported an address yet.  Check the password, then run 'hpjbig-wifi status'.")
+    print("The printer has not connected to \"\(ssid)\" after \(wait) seconds.")
+    printVSA(c.vsaCodes(ad))
+    print("Check the password and run 'hpjbig-wifi status' again in a minute.")
     return 2
 }
 
 // MARK: main
 
 var host: String? = nil, security: String? = nil, command: String? = nil, ssid: String? = nil
-var pid = -1, passwordStdin = false, wait = 90, verbose = 0, listAll = false
+var pid = -1, passwordStdin = false, wait = 120, verbose = 0, listAll = false
 var argv = Array(CommandLine.arguments.dropFirst())
 var i = 0
 while i < argv.count {

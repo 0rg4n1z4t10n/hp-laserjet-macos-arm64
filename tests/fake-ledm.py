@@ -12,6 +12,11 @@ a profile that says so gets "400 Bad Request" (with a reason in the body);
 it takes "wpa".  The password "reject me please" is refused outright, and
 "wrong password!" is accepted but the printer never gets an address.
 
+Printers differ in where they report the address; PUT /Test/Layout with
+"protocols" (the default), "profile" (Protocols says 0.0.0.0), "dyn"
+(only /DevMgmt/IOConfigDyn.xml has it) or "first-empty" (Protocols lists
+an empty entry before the real one) picks one.
+
 usage: fake-ledm.py PORT LOG
 """
 import binascii
@@ -28,7 +33,7 @@ NS = ('xmlns:io="http://www.hp.com/schemas/imaging/con/ledm/iomgmt/2008/11/30" '
 def hx(s):
     return binascii.hexlify(s.encode()).decode().upper()
 
-STATE = {"power": "off", "ssid": "", "ip": "0.0.0.0", "scans": 0}
+STATE = {"power": "off", "ssid": "", "ip": "0.0.0.0", "scans": 0, "vsa": [], "layout": "protocols"}
 LOCK = threading.Lock()
 
 NETWORKS = [
@@ -67,13 +72,36 @@ def profile():
   <wifi:CommunicationMode>infrastructure</wifi:CommunicationMode><wifi:EncryptionType>wpa</wifi:EncryptionType><wifi:AuthenticationMode>wpa</wifi:AuthenticationMode>
   <io:KeyInfo><io:WpaPassPhraseInfo><wifi:PassPhrase>{hx("saved secret")}</wifi:PassPhrase></io:WpaPassPhraseInfo></io:KeyInfo>
  </io:WifiProfile></io:AdapterProfile>
- <io:NetworkProfile><io:IPv4Network><dd:IPAddress>{STATE["ip"]}</dd:IPAddress><dd:SubnetMask>255.255.255.0</dd:SubnetMask><dd:DefaultGateway>192.168.1.1</dd:DefaultGateway></io:IPv4Network></io:NetworkProfile>
+ <io:NetworkProfile><io:IPv4Network><dd:IPAddress>{addr("profile")}</dd:IPAddress><dd:SubnetMask>255.255.255.0</dd:SubnetMask><dd:DefaultGateway>192.168.1.1</dd:DefaultGateway></io:IPv4Network></io:NetworkProfile>
 </io:Profile>'''
 
-def protocols():
+def vsacodes():
+    codes = "".join(f"<wifi:VsaCode><wifi:RuleNumber>{r}</wifi:RuleNumber><dd:Severity>{v}</dd:Severity></wifi:VsaCode>"
+                    for r, v in STATE["vsa"])
     return f'''<?xml version="1.0" encoding="UTF-8"?>
-<io:Protocols {NS}><io:Protocol><io:Addresses><io:IPv4Addresses><io:IPv4Address>
- <dd:IPv4Address>{STATE["ip"]}</dd:IPv4Address><dd:SubnetMask>255.255.255.0</dd:SubnetMask>
+<io:VsaCodes {NS}>{codes}</io:VsaCodes>'''
+
+def addr(kind):
+    """The address as the resource `kind` reports it under the layout."""
+    lay = STATE["layout"]
+    owner = {"protocols": "protocols", "first-empty": "protocols", "profile": "profile", "dyn": "dyn"}[lay]
+    return STATE["ip"] if kind == owner else "0.0.0.0"
+
+def iocfgdyn():
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<iocfgdyn2:IOConfigDyn xmlns:iocfgdyn2="http://www.hp.com/schemas/imaging/con/ledm/iocfgdyn/2009/03/16" xmlns:dd="http://www.hp.com/schemas/imaging/con/dictionaries/1.0/" xmlns:dd3="http://www.hp.com/schemas/imaging/con/dictionaries/2009/04/06">
+ <dd3:IOAdaptorConfig><dd3:NetworkAdaptorConfig><dd3:IPVersionConfig><dd3:IPConfig>
+  <dd:IPAddress>{addr("dyn")}</dd:IPAddress><dd:SubnetMask>255.255.255.0</dd:SubnetMask>
+  <dd:DefaultGateway>192.168.1.1</dd:DefaultGateway><dd:IPConfigMethod>DHCP</dd:IPConfigMethod>
+ </dd3:IPConfig></dd3:IPVersionConfig></dd3:NetworkAdaptorConfig></dd3:IOAdaptorConfig>
+</iocfgdyn2:IOConfigDyn>'''
+
+def protocols():
+    empty = ("<io:IPv4Address><dd:IPv4Address></dd:IPv4Address><dd:SubnetMask>0.0.0.0</dd:SubnetMask></io:IPv4Address>"
+             if STATE["layout"] == "first-empty" else "")
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+<io:Protocols {NS}><io:Protocol><io:Addresses><io:IPv4Addresses>{empty}<io:IPv4Address>
+ <dd:IPv4Address>{addr("protocols")}</dd:IPv4Address><dd:SubnetMask>255.255.255.0</dd:SubnetMask>
  <dd:DefaultGateway>192.168.1.1</dd:DefaultGateway><dd:ConfigMethod>DHCPv4</dd:ConfigMethod>
 </io:IPv4Address></io:IPv4Addresses></io:Addresses></io:Protocol></io:Protocols>'''
 
@@ -118,8 +146,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send_xml(200, networks(), chunked=True)
             if p == "/IoMgmt/Adapters/Wifi0/Profiles/Active":
                 return self.send_xml(200, profile())
+            if p == "/IoMgmt/Adapters/Wifi0/VsaCodes.xml":
+                return self.send_xml(200, vsacodes())
             if p == "/IoMgmt/Adapters/Wifi0/Protocols":
+                if STATE["layout"] == "dyn":
+                    return self.send_xml(404, "")
                 return self.send_xml(200, protocols(), chunked=True)
+            if p == "/DevMgmt/IOConfigDyn.xml" and STATE["layout"] == "dyn":
+                return self.send_xml(200, iocfgdyn())
             if p == "/IoMgmt/IoConfig.xml":
                 return self.send_xml(200, ioconfig())
         self.send_xml(404, "")
@@ -130,6 +164,9 @@ class H(BaseHTTPRequestHandler):
         with open(LOG, "a") as f:
             f.write(f"PUT {self.path}\n{body}\n")
         with LOCK:
+            if self.path == "/Test/Layout":
+                STATE["layout"] = body.strip()
+                return self.send_xml(204, "")
             if self.path == "/IoMgmt/Adapters/Wifi0" and "<dd:Power>on</dd:Power>" in body:
                 STATE["power"] = "on"
                 return self.send_xml(204, "")
@@ -146,6 +183,7 @@ class H(BaseHTTPRequestHandler):
                 STATE["ssid"] = binascii.unhexlify(m.group(1)).decode() if m else ""
                 wrong = hx("wrong password!").lower() in body.lower()
                 STATE["ip"] = "0.0.0.0" if wrong else "192.168.1.57"
+                STATE["vsa"] = [("603", "critical")] if wrong else []
                 return self.send_xml(204, "")
         self.send_xml(404, "")
 

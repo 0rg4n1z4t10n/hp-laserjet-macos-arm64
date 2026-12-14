@@ -358,6 +358,51 @@ public struct WifiNetwork {
 
 public struct WifiStatus {
     public var ssid = "", ip = "", mask = "", gateway = "", method = "", host = ""
+    public var encryption = "", auth = ""     // the saved network's security words
+    public var ipSource = ""                  // where the address was found
+}
+
+/// A diagnosis code the printer's Wi-Fi adapter reports (VsaCodes.xml), as
+/// HPLIP's wifi setup reads and shows them.
+public struct VSACode: Equatable {
+    public var rule = "", severity = ""
+    public init(rule: String, severity: String) { self.rule = rule; self.severity = severity }
+    /// HPLIP's explanation for the code (base/strings.py, vsa_NNN), in our
+    /// own words.
+    public var message: String {
+        let n = Int(rule) ?? -1
+        let text: String
+        switch n {
+        case 0: text = "An Ethernet cable is plugged in, which keeps the printer off Wi-Fi."
+        case 1: text = "Your network was found, but an Ethernet cable is plugged in, which keeps the printer off Wi-Fi."
+        case 2: text = "The printer's Wi-Fi radio is off."
+        case 3: text = "The router is not broadcasting its network name."
+        case 4: text = "The printer's Wi-Fi adapter is not working properly (possibly a hardware problem)."
+        case 100: text = "The router may be filtering by MAC or IP address; allow the printer there."
+        case 101: text = "The router's security settings don't match the ones saved in the printer."
+        case 200: text = "The saved network has a router's factory-default name; another router may have the same name."
+        case 201: text = "The printer cannot find the saved network. Is the router on and within reach?"
+        case 202: text = "No other device was found on the ad hoc network."
+        case 203: text = "Check that the network name matches exactly (names are case sensitive)."
+        case 204: text = "The saved network name is empty."
+        case 300, 301, 302, 303: text = "The printer uses a compatibility setting for older Wi-Fi devices."
+        case 400: text = "The Wi-Fi signal is weak (below -85 dBm), so the connection may be unstable."
+        case 401: text = "The network was found, but its signal is too weak (below -85 dBm) to connect."
+        case 500: text = "Several access points share this network name; the printer uses the strongest."
+        case 501: text = "Several access points share this network name, and some have different security settings."
+        case 600: text = "The WEP key doesn't match the router's."
+        case 601: text = "The network uses WEP, but no data has arrived yet. Try again in a few seconds."
+        case 602: text = "The WEP key index doesn't match the router's."
+        case 603: text = "The router wants a WPA password, and the one saved in the printer doesn't match it."
+        case 604: text = "The WEP authentication method is not the default."
+        case 605: text = "The WPA encryption method is not the default."
+        case 606: text = "The WPA authentication method is not the default."
+        default: text = "No description known for this code."
+        }
+        return "\(text) (VSA\(n >= 0 ? String(format: "%03d", n) : rule)\(severity.isEmpty ? "" : ", \(severity)"))"
+    }
+    /// Codes that mean the printer will not connect until the settings change.
+    public var blocksJoining: Bool { [0, 2, 4, 101, 204, 600, 602, 603].contains(Int(rule) ?? -1) }
 }
 
 public enum LEDMError: Error, CustomStringConvertible {
@@ -467,31 +512,60 @@ extension LEDMClient {
         return attempts
     }
 
-    public func status(_ ad: WifiAdapter) -> WifiStatus {
+    /// The printer's own diagnosis of its Wi-Fi connection (HPLIP's
+    /// getVSACodes).  Empty when there is none or the printer has no such page.
+    public func vsaCodes(_ ad: WifiAdapter) -> [VSACode] {
+        let r = get("\(ledmAdapters)/\(ad.name)/VsaCodes.xml", timeout: 15)
+        guard r.code == 200 else { return [] }
+        let b = r.body
+        var out: [VSACode] = []
+        var p = 0
+        while out.count < 16, let (c, next) = xmlElement(b, p, b.count, "VsaCode") {
+            p = next
+            let rule = wordOnly(cut(xmlText(b, c.start, c.end, "RuleNumber"), 7))
+            let sev = wordOnly(cut(xmlText(b, c.start, c.end, "Severity"), 15))
+            if !rule.isEmpty { out.append(VSACode(rule: rule, severity: sev)) }
+        }
+        return out
+    }
+
+    /// Where the printer is on the network.  Printers differ in which
+    /// resource carries the live address (the adapter's Protocols, the saved
+    /// profile, or DevMgmt's IOConfigDyn), so every one is read and the first
+    /// usable address wins; an empty or 0.0.0.0 entry never hides a good one.
+    /// If none has one, the printer's Bonjour name (HOSTNAME.local) is
+    /// looked up, which also shows it is on the network.
+    public func status(_ ad: WifiAdapter, lookUpName: Bool = true) -> WifiStatus {
         var st = WifiStatus()
+        func take(_ b: [UInt8], _ source: String) {
+            guard !usableIP(st.ip), let ip = firstLeaf(b, ["IPv4Address", "IPAddress"], usableIP) else { return }
+            st.ip = ip
+            st.ipSource = source
+            st.mask = firstLeaf(b, ["SubnetMask"], { !$0.isEmpty && $0 != "0.0.0.0" }) ?? ""
+            st.gateway = firstLeaf(b, ["DefaultGateway"], { !$0.isEmpty && $0 != "0.0.0.0" }) ?? ""
+            st.method = firstLeaf(b, ["ConfigMethod", "IPConfigMethod"], { !$0.isEmpty }) ?? ""
+        }
         var r = get("\(ledmAdapters)/\(ad.name)/Profiles/Active", timeout: 30)
-        if r.code == 200 {
-            let b = r.body
-            if let (c, _) = xmlElement(b, 0, b.count, "WifiProfile"), let s = xmlText(b, c.start, c.end, "SSID") {
-                st.ssid = unhex(s)
-            }
-            st.ip = cut(xmlText(b, 0, b.count, "IPAddress"), 63)
-            st.mask = cut(xmlText(b, 0, b.count, "SubnetMask"), 63)
-            st.gateway = cut(xmlText(b, 0, b.count, "DefaultGateway"), 63)
+        let profile = r.code == 200 ? r.body : []
+        if let (c, _) = xmlElement(profile, 0, profile.count, "WifiProfile") {
+            if let s = xmlText(profile, c.start, c.end, "SSID") { st.ssid = unhex(s) }
+            st.encryption = wordOnly(cut(xmlText(profile, c.start, c.end, "EncryptionType"), 31))
+            st.auth = wordOnly(cut(xmlText(profile, c.start, c.end, "AuthenticationMode"), 31))
         }
         r = get("\(ledmAdapters)/\(ad.name)/Protocols", timeout: 30)
-        if r.code == 200 {
-            let b = r.body
-            if let (c, _) = xmlElement(b, 0, b.count, "IPv4Address") {
-                st.ip = cut(xmlText(b, c.start, c.end, "IPv4Address"), 63)
-                st.mask = cut(xmlText(b, c.start, c.end, "SubnetMask"), 63)
-                st.gateway = cut(xmlText(b, c.start, c.end, "DefaultGateway"), 63)
-                st.method = cut(xmlText(b, c.start, c.end, "ConfigMethod"), 31)
-            }
+        if r.code == 200 { take(r.body, "Protocols") }
+        take(profile, "Profiles/Active")
+        if !usableIP(st.ip) {
+            r = get("/DevMgmt/IOConfigDyn.xml", timeout: 30)
+            if r.code == 200 { take(r.body, "IOConfigDyn") }
         }
         r = get("/IoMgmt/IoConfig.xml", timeout: 30)
         if r.code == 200 {
-            st.host = cut(xmlText(r.body, 0, r.body.count, "Hostname"), 99)
+            st.host = cut(firstLeaf(r.body, ["Hostname", "HostName"], { !$0.isEmpty }), 99)
+        }
+        if !usableIP(st.ip) && lookUpName && !st.host.isEmpty, let ip = lookUpIPv4("\(st.host).local") {
+            st.ip = ip
+            st.ipSource = "Bonjour"
         }
         return st
     }
@@ -520,6 +594,47 @@ extension LEDMClient {
             + "<wifi:AuthenticationMode>\(authentication ?? encryption)</wifi:AuthenticationMode>\(key)"
             + "</io:WifiProfile></io:AdapterProfile></io:Profile>"
     }
+}
+
+/// The text of the first leaf element, anywhere in `b`, whose local name is
+/// one of `names` (any case) and whose text passes `ok`.
+public func firstLeaf(_ b: [UInt8], _ names: [String], _ ok: (String) -> Bool) -> String? {
+    let want = Set(names.map { $0.lowercased() })
+    var p = 0
+    while let lt = b[p...].firstIndex(of: 60) {          // "<"
+        var q = lt + 1
+        p = q
+        if q < b.count && (b[q] == 47 || b[q] == 63 || b[q] == 33) { continue }
+        let name = q
+        while q < b.count && !isSpace(b[q]) && b[q] != 62 && b[q] != 47 { q += 1 }
+        let colon = b[name..<q].firstIndex(of: 58)
+        let local = String(decoding: b[(colon.map { $0 + 1 } ?? name)..<q], as: UTF8.self).lowercased()
+        guard want.contains(local), let gt = b[q...].firstIndex(of: 62), b[gt - 1] != 47 else { continue }
+        let stop = b[(gt + 1)...].firstIndex(of: 60) ?? b.count
+        let text = String(decoding: b[(gt + 1)..<min(stop, gt + 1 + 100)], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if ok(text) { return text }
+    }
+    return nil
+}
+
+/// Looks a name up (HOSTNAME.local goes to Bonjour on macOS); IPv4 only.
+public func lookUpIPv4(_ name: String) -> String? {
+    var hints = addrinfo()
+    hints.ai_family = AF_INET
+    #if canImport(Glibc)
+    hints.ai_socktype = Int32(SOCK_STREAM.rawValue)
+    #else
+    hints.ai_socktype = SOCK_STREAM
+    #endif
+    var res: UnsafeMutablePointer<addrinfo>?
+    guard getaddrinfo(name, nil, &hints, &res) == 0, let first = res else { return nil }
+    defer { freeaddrinfo(res) }
+    var host = [CChar](repeating: 0, count: 64)
+    guard getnameinfo(first.pointee.ai_addr, first.pointee.ai_addrlen, &host, socklen_t(host.count),
+                      nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+    let ip = String(cString: host)
+    return usableIP(ip) ? ip : nil
 }
 
 public func usableIP(_ ip: String) -> Bool {

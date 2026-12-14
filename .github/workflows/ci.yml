@@ -74,7 +74,25 @@ jobs:
           PLIST
           sudo launchctl bootstrap system /Library/LaunchDaemons/hpjbig.get-firmware.plist
           sudo launchctl print system/hpjbig.get-firmware > /dev/null
+          # An older test build of the Wi-Fi app with a higher-looking version:
+          # the installer must replace it.
+          old="/Library/Printers/hpjbig/hpjbig Printer Utility.app/Contents"
+          sudo mkdir -p "$old/MacOS"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>hpjbig.printer-utility</string>' \
+            '<key>CFBundleName</key><string>hpjbig Printer Utility</string>' \
+            '<key>CFBundleExecutable</key><string>hpjbig Printer Utility</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' \
+            '<key>CFBundleShortVersionString</key><string>0.2.9</string>' \
+            '<key>CFBundleVersion</key><string>9.9.9</string></dict></plist>' | sudo tee "$old/Info.plist" > /dev/null
+          echo old | sudo tee "$old/MacOS/hpjbig Printer Utility" "$old/old-marker" > /dev/null
           sudo installer -pkg dist/*.pkg -target /
+          [ ! -e "$old/old-marker" ] || { echo "the old Wi-Fi app was not replaced"; exit 1; }
+          v=$(plutil -extract CFBundleVersion raw "$old/Info.plist")
+          sv=$(plutil -extract CFBundleShortVersionString raw "$old/Info.plist")
+          echo "app version $sv ($v)"
+          [ "$v" = "$BUILD_NUMBER" ] && [ "$sv" = "$(cat VERSION)-dev.$BUILD_NUMBER" ] \
+            || { echo "the Wi-Fi app has the wrong version"; exit 1; }
           if [ -e /Library/LaunchDaemons/hpjbig.get-firmware.plist ] \
               || sudo launchctl print system/hpjbig.get-firmware > /dev/null 2>&1; then
             echo "the old firmware job is still there"; exit 1

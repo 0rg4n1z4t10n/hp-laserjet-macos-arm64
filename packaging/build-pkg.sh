@@ -28,7 +28,11 @@ touch "$P/firmware/.keep"
 APP="$P/hpjbig Printer Utility.app"
 mkdir -p "$APP/Contents/MacOS"
 install -m 0755 $S/hpjbig-utility "$APP/Contents/MacOS/hpjbig Printer Utility"
-sed "s/@VERSION@/$VERSION/g" packaging/utility-Info.plist > "$APP/Contents/Info.plist"
+# CFBundleVersion is the CI run number: a plain number that grows with every
+# build, so macOS always sees a new build as newer than the installed one.
+BUNDLE_VERSION=${BUNDLE_VERSION:-${BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-1}}}
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUNDLE_VERSION@/$BUNDLE_VERSION/g" \
+    packaging/utility-Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist"
 # Ad-hoc signature over the whole bundle (Apple silicon runs nothing unsigned).
@@ -48,6 +52,10 @@ pkgbuild --analyze --root "$STAGE" "$B/pkg/components.plist" >/dev/null
 i=0
 while plutil -extract "$i" xml1 -o /dev/null "$B/pkg/components.plist" 2>/dev/null; do
     plutil -replace "$i.BundleIsRelocatable" -bool NO "$B/pkg/components.plist"
+    # Replace the app whatever version is installed (older test builds had
+    # higher-looking versions, and Installer kept those).
+    plutil -replace "$i.BundleIsVersionChecked" -bool NO "$B/pkg/components.plist"
+    plutil -replace "$i.BundleOverwriteAction" -string upgrade "$B/pkg/components.plist"
     i=$((i + 1))
 done
 pkgbuild --root "$STAGE" --component-plist "$B/pkg/components.plist" \

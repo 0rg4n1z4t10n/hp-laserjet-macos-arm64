@@ -2,4 +2,7 @@
 # Stop an older copy of the firmware helper before files are replaced.
 launchctl bootout system/hpjbig.firmwared 2>/dev/null || true
 launchctl bootout system/hpjbig.get-firmware 2>/dev/null || true   # older versions
+# Remove the installed Wi-Fi app so this package's copy always replaces it,
+# even when the old one carries a higher-looking version number.
+rm -rf "/Library/Printers/hpjbig/hpjbig Printer Utility.app"
 exit 0

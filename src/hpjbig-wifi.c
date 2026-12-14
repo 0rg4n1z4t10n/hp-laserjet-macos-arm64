@@ -713,42 +713,202 @@ static int scan(xport_t *x, const adapter_t *ad, net_t *nets, int max)
     return n;
 }
 
-typedef struct { char ssid[100], ip[64], mask[64], gw[64], method[32], host[100]; } status_t;
-
-static void get_status(xport_t *x, const adapter_t *ad, status_t *st)
-{
-    char uri[200], raw[256];
-    reply_t r;
-    memset(st, 0, sizeof(*st));
-    snprintf(uri, sizeof(uri), ADAPTERS "/%s/Profiles/Active", ad->name);
-    if (http_get(x, uri, &r, 30) == 200) {
-        const char *a, *b;
-        if (xml_elem(r.body, r.body + r.body_len, "WifiProfile", &a, &b) && xml_text(a, b, "SSID", raw, sizeof(raw)))
-            unhex(raw, st->ssid, sizeof(st->ssid));
-        xml_text(r.body, r.body + r.body_len, "IPAddress", st->ip, sizeof(st->ip));
-        xml_text(r.body, r.body + r.body_len, "SubnetMask", st->mask, sizeof(st->mask));
-        xml_text(r.body, r.body + r.body_len, "DefaultGateway", st->gw, sizeof(st->gw));
-    }
-    reply_free(&r);
-    snprintf(uri, sizeof(uri), ADAPTERS "/%s/Protocols", ad->name);
-    if (http_get(x, uri, &r, 30) == 200) {
-        const char *a, *b;
-        if (xml_elem(r.body, r.body + r.body_len, "IPv4Address", &a, &b)) {
-            xml_text(a, b, "IPv4Address", st->ip, sizeof(st->ip));
-            xml_text(a, b, "SubnetMask", st->mask, sizeof(st->mask));
-            xml_text(a, b, "DefaultGateway", st->gw, sizeof(st->gw));
-            xml_text(a, b, "ConfigMethod", st->method, sizeof(st->method));
-        }
-    }
-    reply_free(&r);
-    if (http_get(x, "/IoMgmt/IoConfig.xml", &r, 30) == 200)
-        xml_text(r.body, r.body + r.body_len, "Hostname", st->host, sizeof(st->host));
-    reply_free(&r);
-}
+typedef struct { char ssid[100], ip[64], mask[64], gw[64], method[32], host[100], enc[32], auth[32], source[32]; } status_t;
 
 static int usable_ip(const char *ip)
 {
     return ip[0] && strcmp(ip, "0.0.0.0") && strncmp(ip, "169.254.", 8) && strcmp(ip, "::");
+}
+static int nonzero(const char *v) { return v[0] && strcmp(v, "0.0.0.0"); }
+static int nonempty(const char *v) { return v[0] != 0; }
+
+/* The text of the first leaf element in [s, end) whose local name is one of
+ * the NULL-terminated `names` (any case) and whose text passes ok(). */
+static int first_leaf(const char *s, const char *end, const char *const *names,
+                      int (*ok)(const char *), char *out, size_t n)
+{
+    out[0] = 0;
+    for (const char *p = s; p && p < end; p++) {
+        p = memchr(p, '<', (size_t)(end - p));
+        if (!p) break;
+        const char *q = p + 1;
+        if (q >= end || *q == '/' || *q == '?' || *q == '!') continue;
+        const char *name = q;
+        while (q < end && !isspace((unsigned char)*q) && *q != '>' && *q != '/') q++;
+        const char *colon = memchr(name, ':', (size_t)(q - name));
+        const char *lname = colon ? colon + 1 : name;
+        size_t ll = (size_t)(q - lname);
+        int match = 0;
+        for (int i = 0; names[i] && !match; i++)
+            match = strlen(names[i]) == ll && !strncasecmp(lname, names[i], ll);
+        if (!match) continue;
+        const char *gt = memchr(q, '>', (size_t)(end - q));
+        if (!gt || gt[-1] == '/') continue;
+        const char *a = gt + 1, *b = memchr(a, '<', (size_t)(end - a));
+        if (!b) b = end;
+        while (a < b && isspace((unsigned char)*a)) a++;
+        while (b > a && isspace((unsigned char)b[-1])) b--;
+        snprintf(out, n, "%.*s", (int)(b - a < 100 ? b - a : 100), a);
+        if (ok(out)) return 1;
+    }
+    out[0] = 0;
+    return 0;
+}
+
+/* Looks a name up (HOSTNAME.local goes to Bonjour on macOS); IPv4 only. */
+static int lookup_ipv4(const char *name, char *out, size_t n)
+{
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    out[0] = 0;
+    if (getaddrinfo(name, NULL, &hints, &res) || !res) return 0;
+    int ok = !getnameinfo(res->ai_addr, res->ai_addrlen, out, (socklen_t)n, NULL, 0, NI_NUMERICHOST);
+    freeaddrinfo(res);
+    return ok && usable_ip(out);
+}
+
+static void take_ip(status_t *st, const char *b, const char *end, const char *source)
+{
+    static const char *const ipn[] = { "IPv4Address", "IPAddress", NULL };
+    static const char *const maskn[] = { "SubnetMask", NULL };
+    static const char *const gwn[] = { "DefaultGateway", NULL };
+    static const char *const methn[] = { "ConfigMethod", "IPConfigMethod", NULL };
+    char ip[64];
+    if (usable_ip(st->ip) || !first_leaf(b, end, ipn, usable_ip, ip, sizeof(ip))) return;
+    snprintf(st->ip, sizeof(st->ip), "%s", ip);
+    snprintf(st->source, sizeof(st->source), "%s", source);
+    first_leaf(b, end, maskn, nonzero, st->mask, sizeof(st->mask));
+    first_leaf(b, end, gwn, nonzero, st->gw, sizeof(st->gw));
+    first_leaf(b, end, methn, nonempty, st->method, sizeof(st->method));
+}
+
+/* Where the printer is on the network.  Printers differ in which resource
+ * carries the live address (the adapter's Protocols, the saved profile, or
+ * DevMgmt's IOConfigDyn), so every one is read and the first usable address
+ * wins; an empty or 0.0.0.0 entry never hides a good one.  If none has one,
+ * the printer's Bonjour name (HOSTNAME.local) is looked up. */
+static void get_status(xport_t *x, const adapter_t *ad, status_t *st)
+{
+    char uri[200], raw[256];
+    reply_t prof, r;
+    memset(st, 0, sizeof(*st));
+    snprintf(uri, sizeof(uri), ADAPTERS "/%s/Profiles/Active", ad->name);
+    int have_prof = http_get(x, uri, &prof, 30) == 200;
+    if (have_prof) {
+        const char *a, *b;
+        if (xml_elem(prof.body, prof.body + prof.body_len, "WifiProfile", &a, &b)) {
+            if (xml_text(a, b, "SSID", raw, sizeof(raw))) unhex(raw, st->ssid, sizeof(st->ssid));
+            xml_text(a, b, "EncryptionType", st->enc, sizeof(st->enc));
+            xml_text(a, b, "AuthenticationMode", st->auth, sizeof(st->auth));
+            word_only(st->enc);
+            word_only(st->auth);
+        }
+    }
+    snprintf(uri, sizeof(uri), ADAPTERS "/%s/Protocols", ad->name);
+    if (http_get(x, uri, &r, 30) == 200) take_ip(st, r.body, r.body + r.body_len, "Protocols");
+    reply_free(&r);
+    if (have_prof) take_ip(st, prof.body, prof.body + prof.body_len, "Profiles/Active");
+    reply_free(&prof);
+    if (!usable_ip(st->ip)) {
+        if (http_get(x, "/DevMgmt/IOConfigDyn.xml", &r, 30) == 200)
+            take_ip(st, r.body, r.body + r.body_len, "IOConfigDyn");
+        reply_free(&r);
+    }
+    if (http_get(x, "/IoMgmt/IoConfig.xml", &r, 30) == 200) {
+        static const char *const hn[] = { "Hostname", NULL };
+        first_leaf(r.body, r.body + r.body_len, hn, nonempty, st->host, sizeof(st->host));
+    }
+    reply_free(&r);
+    if (!usable_ip(st->ip) && st->host[0]) {
+        char name[128], ip[64];
+        snprintf(name, sizeof(name), "%s.local", st->host);
+        if (lookup_ipv4(name, ip, sizeof(ip))) {
+            snprintf(st->ip, sizeof(st->ip), "%s", ip);
+            snprintf(st->source, sizeof(st->source), "Bonjour");
+        }
+    }
+}
+
+/* The printer's own diagnosis of its Wi-Fi connection (VsaCodes.xml), as
+ * HPLIP's wifi setup reads it (getVSACodes). */
+typedef struct { char rule[8], sev[16]; } vsa_t;
+
+static int get_vsa(xport_t *x, const adapter_t *ad, vsa_t *v, int max)
+{
+    char uri[200];
+    reply_t r;
+    int n = 0;
+    snprintf(uri, sizeof(uri), ADAPTERS "/%s/VsaCodes.xml", ad->name);
+    if (http_get(x, uri, &r, 15) == 200) {
+        const char *p = r.body, *end = r.body + r.body_len, *a, *b;
+        while (n < max && (p = xml_elem(p, end, "VsaCode", &a, &b))) {
+            memset(&v[n], 0, sizeof(v[n]));
+            xml_text(a, b, "RuleNumber", v[n].rule, sizeof(v[n].rule));
+            xml_text(a, b, "Severity", v[n].sev, sizeof(v[n].sev));
+            word_only(v[n].rule);
+            word_only(v[n].sev);
+            if (v[n].rule[0]) n++;
+        }
+    }
+    reply_free(&r);
+    return n;
+}
+
+/* HPLIP's explanation of each code (base/strings.py, vsa_NNN), in our own words. */
+static const char *vsa_text(int n)
+{
+    switch (n) {
+    case 0: return "An Ethernet cable is plugged in, which keeps the printer off Wi-Fi.";
+    case 1: return "Your network was found, but an Ethernet cable is plugged in, which keeps the printer off Wi-Fi.";
+    case 2: return "The printer's Wi-Fi radio is off.";
+    case 3: return "The router is not broadcasting its network name.";
+    case 4: return "The printer's Wi-Fi adapter is not working properly (possibly a hardware problem).";
+    case 100: return "The router may be filtering by MAC or IP address; allow the printer there.";
+    case 101: return "The router's security settings don't match the ones saved in the printer.";
+    case 200: return "The saved network has a router's factory-default name; another router may have the same name.";
+    case 201: return "The printer cannot find the saved network. Is the router on and within reach?";
+    case 202: return "No other device was found on the ad hoc network.";
+    case 203: return "Check that the network name matches exactly (names are case sensitive).";
+    case 204: return "The saved network name is empty.";
+    case 300: case 301: case 302: case 303: return "The printer uses a compatibility setting for older Wi-Fi devices.";
+    case 400: return "The Wi-Fi signal is weak (below -85 dBm), so the connection may be unstable.";
+    case 401: return "The network was found, but its signal is too weak (below -85 dBm) to connect.";
+    case 500: return "Several access points share this network name; the printer uses the strongest.";
+    case 501: return "Several access points share this network name, and some have different security settings.";
+    case 600: return "The WEP key doesn't match the router's.";
+    case 601: return "The network uses WEP, but no data has arrived yet. Try again in a few seconds.";
+    case 602: return "The WEP key index doesn't match the router's.";
+    case 603: return "The router wants a WPA password, and the one saved in the printer doesn't match it.";
+    case 604: return "The WEP authentication method is not the default.";
+    case 605: return "The WPA encryption method is not the default.";
+    case 606: return "The WPA authentication method is not the default.";
+    }
+    return "No description known for this code.";
+}
+
+/* Codes that mean the printer will not connect until the settings change. */
+static int vsa_blocks(const vsa_t *v)
+{
+    static const int b[] = { 0, 2, 4, 101, 204, 600, 602, 603 };
+    char *e;
+    long n = strtol(v->rule, &e, 10);
+    if (*e) return 0;
+    for (size_t i = 0; i < sizeof(b) / sizeof(b[0]); i++) if (b[i] == n) return 1;
+    return 0;
+}
+
+static void print_vsa(const vsa_t *v, int n)
+{
+    for (int i = 0; i < n; i++) {
+        char *e;
+        long k = strtol(v[i].rule, &e, 10);
+        char num[16];
+        if (*e || k < 0) snprintf(num, sizeof(num), "%s", v[i].rule); else snprintf(num, sizeof(num), "%03ld", k);
+        printf("%s%s (VSA%s%s%s)\n", i == 0 ? "Printer says:  " : "               ",
+               vsa_text(*e ? -1 : (int)k), num, v[i].sev[0] ? ", " : "", v[i].sev);
+    }
 }
 
 /* ------------------------------------------------------------ commands */
@@ -762,11 +922,19 @@ static int cmd_status(xport_t *x)
     printf("Printer:       %s\n", x->where);
     printf("Wi-Fi adapter: %s (radio %s)\n", ad.name, ad.power[0] ? ad.power : "state unknown");
     printf("Network:       %s%s\n", st.ssid[0] ? st.ssid : "(none)",
-           st.ssid[0] && !usable_ip(st.ip) ? " (saved, not connected)" : "");
+           !st.ssid[0] ? "" : usable_ip(st.ip) ? " (connected)" : " (saved, not connected)");
+    const char *how = !strcmp(st.source, "Bonjour") ? "found by its network name" : st.method;
     printf("IP address:    %s%s%s%s\n", st.ip[0] ? st.ip : "(none)",
-           st.method[0] ? " (" : "", st.method, st.method[0] ? ")" : "");
+           how[0] ? " (" : "", how, how[0] ? ")" : "");
     if (st.gw[0]) printf("Router:        %s\n", st.gw);
     if (st.host[0]) printf("Host name:     %s\n", st.host);
+    if (st.ssid[0] && st.enc[0])
+        printf("Security:      %s%s%s\n", st.enc, st.auth[0] && strcmp(st.auth, st.enc) ? " / " : "",
+               st.auth[0] && strcmp(st.auth, st.enc) ? st.auth : "");
+    if (!usable_ip(st.ip)) {
+        vsa_t v[16];
+        print_vsa(v, get_vsa(x, &ad, v, 16));
+    }
     return 0;
 }
 
@@ -959,14 +1127,19 @@ static int cmd_join(xport_t *x, const char *ssid, const char *enc_opt, int pw_st
                         "printer's full replies (never the password).\n");
         return 1;
     }
-    printf("The printer accepted the settings for \"%s\" and is joining it.\n", ssid);
+    printf("The printer accepted the settings for \"%s\" (security %s) and is joining it.\n", ssid, cand[tried - 1].enc);
     if (wait_s <= 0) {
         printf("Run 'hpjbig-wifi status' in a minute to see its address.\n");
         return 0;
     }
+    printf("Waiting up to %d seconds for it to connect (it can take 2 minutes)...\n", wait_s);
+    fflush(stdout);
     status_t st;
-    for (int t = 0; t < wait_s; t += 5) {
+    vsa_t v[16], before[16];
+    int nbefore = 0;
+    for (int t = 0; t < wait_s;) {
         sleep(5);
+        t += 5;
         get_status(x, &ad, &st);
         if (usable_ip(st.ip) && !strcmp(st.ssid, ssid)) {
             printf("Joined.  IP address: %s\n", st.ip);
@@ -975,8 +1148,22 @@ static int cmd_join(xport_t *x, const char *ssid, const char *enc_opt, int pw_st
                    "(for a P1102w: \"HP LaserJet Professional P1102w, hpjbig\").\n", st.ip);
             return 0;
         }
+        /* Stop early when the printer says twice in a row that it can't
+         * connect with these settings (a wrong password, for one). */
+        int n = t >= 15 ? get_vsa(x, &ad, v, 16) : 0, nb = 0;
+        for (int i = 0; i < n; i++) if (vsa_blocks(&v[i])) v[nb++] = v[i];
+        if (nb && nb == nbefore && !memcmp(v, before, nb * sizeof(v[0]))) {
+            printf("The printer could not connect to \"%s\":\n", ssid);
+            print_vsa(v, nb);
+            return 2;
+        }
+        memcpy(before, v, nb * sizeof(v[0]));
+        nbefore = nb;
+        if (t % 30 == 0) { printf("  still waiting (%d s)...\n", t); fflush(stdout); }
     }
-    printf("The printer has not reported an address yet.  Check the password, then run 'hpjbig-wifi status'.\n");
+    printf("The printer has not connected to \"%s\" after %d seconds.\n", ssid, wait_s);
+    print_vsa(v, get_vsa(x, &ad, v, 16));
+    printf("Check the password and run 'hpjbig-wifi status' again in a minute.\n");
     return 2;
 }
 
@@ -993,7 +1180,7 @@ static void usage(void)
         "  --pid 0xNNNN         pick the USB product id (default: any HP printer)\n"
         "  --security wpa|wep|none   skip the scan that finds this\n"
         "  --password-stdin     read the password from standard input\n"
-        "  --wait SECONDS       after join, wait for an address (default 90)\n"
+        "  --wait SECONDS       after join, wait for an address (default 120)\n"
         "  -v                   show the HTTP requests (never the password)\n");
     exit(2);
 }
@@ -1001,7 +1188,7 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *host = NULL, *sec = NULL, *cmd = NULL, *ssid = NULL;
-    int pid = -1, pw_stdin = 0, wait_s = 90, all = 0;
+    int pid = -1, pw_stdin = 0, wait_s = 120, all = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--host") && i + 1 < argc) host = argv[++i];
