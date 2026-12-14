@@ -113,6 +113,38 @@ jobs:
             build/test-out/*.txt
             build/queue-out/*.txt
 
+  hp-oracle:
+    # Conformance against HP's original Intel drivers, run natively on an
+    # Intel Mac.  HP's package is downloaded from Apple during the run and
+    # is never uploaded; only the text reports are kept.
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: System
+        run: |
+          sw_vers
+          uname -m
+      - name: Python with numpy (for the comparison)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q numpy
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Compare with HP's drivers
+        run: |
+          ./tests/hp-oracle.sh
+          { echo '### Comparison with the HP drivers'; echo '```'; cat build/oracle/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hp-oracle-reports
+          path: |
+            build/oracle/**/*.txt
+            build/oracle/**/*.log
+            build/oracle/**/*.size
+
   hp-package-inventory:
     # What Apple's last HP driver package contains for these printers, and
     # whether the P1005/P1006 firmware can be taken from it.  Prints facts
