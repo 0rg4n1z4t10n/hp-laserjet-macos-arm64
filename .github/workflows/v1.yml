@@ -1,0 +1,55 @@
+name: v1
+
+# v1 runs HP's original Intel drivers on Apple silicon.  This workflow
+# only runs for the v1 branch; master (v0) keeps its own CI.
+on:
+  push:
+    branches: [v1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    # Never run on a private copy (Actions minutes there are billed).
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple silicon on macOS 15 and 26 (Rosetta), Intel as the control.
+        os: [macos-15, macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    name: probe (${{ matrix.os }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python with numpy (for the comparison)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q numpy
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Download HP's package from Apple
+        run: |
+          url=$(sed -n 's/^DMG_URL="\(.*\)"$/\1/p' scripts/hpjbig-get-firmware)
+          curl -fL --retry 3 -sS -o "$RUNNER_TEMP/hp.dmg" "$url"
+          echo "HP_DMG=$RUNNER_TEMP/hp.dmg" >> "$GITHUB_ENV"
+      - name: Probe HP's package on this Mac
+        run: ./v1/probe/hp-package-probe.sh
+      - name: HP's filters against v0, P1102w and P1005
+        timeout-minutes: 60
+        env:
+          ORACLE_CASES: letter
+          ORACLE_JOBS: 2
+        run: |
+          ./tests/hp-oracle.sh HP-LaserJet-Pro-P1102w HP-LaserJet-P1005
+          { echo '### HP under this Mac vs v0'; echo '```'; cat build/oracle/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v1-probe-${{ matrix.os }}
+          path: |
+            build/v1-probe/*.tsv
+            build/oracle/**/*.txt
+            build/oracle/**/*.log
