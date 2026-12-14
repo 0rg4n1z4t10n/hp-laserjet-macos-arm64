@@ -236,6 +236,8 @@ if [ -n "${HP_DMG:-}" ]; then
                 [ $rc_emu = 0 ] && cmp "$B/k-$name-rosetta.prn" "$B/k-$name-emu.prn" | head -2
             fi
         done <<'KINDS'
+P1102w	NickName: "HP LaserJet Professional P1100w
+P1005	NickName: "HP LaserJet P1005,
 M1132	NickName: "HP LaserJet Professional M1130 MFP
 CLJ2600	NickName: "HP Color LaserJet 2600
 CP1025	NickName: "HP LaserJet CP1025,
@@ -252,6 +254,51 @@ KINDS
         echo "-- emulator errors:"; cat /tmp/hpv1-x86-errors.log 2>/dev/null | tail -20
     }
     kinds_test
+
+    # The same printer files in real print queues, the way a Mac prints: cupsd runs the filters
+    # in its sandbox, as its own user, and sends the job to a stand-in network printer.
+    queue_test() {
+        local port=9300 summary="" name r
+        sudo cupsctl --debug-logging || true
+        for name in P1102w P1005 M1132 CLJ2600 CP1025 M125 LJ1010 PostScript Deskjet Inkjet4 Photosmart Designjet Fax; do
+            [ -f "$B/k-$name-emu.ppd" ] || continue
+            cmp -s "$B/k-$name.ppd" "$B/k-$name-emu.ppd" && continue      # nothing of HP's to emulate
+            local line="$name:"
+            for r in rosetta emu; do
+                local pp=$B/k-$name.ppd; [ $r = emu ] && pp=$B/k-$name-emu.ppd
+                local q=hpv1q_${name}_$r cap=$B/q-$name-$r.cap
+                : > "$cap"
+                python3 -I tests/listen.py "$port" "$cap" 150 &
+                local lpid=$!
+                sleep 1
+                if ! sudo lpadmin -p "$q" -E -v "socket://127.0.0.1:$port" -P "$pp" 2> "$B/lpadmin.err"; then
+                    line+=" $r: lpadmin failed;"; kill $lpid; port=$((port + 1)); continue
+                fi
+                sudo cupsenable "$q"
+                local t0=$SECONDS i
+                lp -d "$q" -t "hpv1 $name" -o page-ranges=1 tests/testpage.pdf > /dev/null
+                for i in $(seq 1 240); do [ -z "$(lpstat -o "$q" 2>/dev/null)" ] && break; sleep 0.5; done
+                local left=$(lpstat -o "$q" 2>/dev/null | wc -l | tr -d ' ')
+                [ "$left" = 0 ] || cancel -a "$q" 2>/dev/null
+                sleep 2; kill $lpid 2>/dev/null; wait $lpid 2>/dev/null
+                line+=" $r $(wc -c < "$cap" | tr -d ' ') bytes in $((SECONDS - t0)) s${left/#0/};"
+                [ "$left" = 0 ] || line+=" (job stuck)"
+                sudo lpadmin -x "$q"
+                port=$((port + 1))
+            done
+            if [ -s "$B/q-$name-rosetta.cap" ] && cmp -s "$B/q-$name-rosetta.cap" "$B/q-$name-emu.cap"; then line+=" same"
+            else line+=" differ: $(cmp "$B/q-$name-rosetta.cap" "$B/q-$name-emu.cap" 2>&1 | head -1 | sed 's#.*/##')"; fi
+            summary+="$line"$'\n'
+        done
+        echo "-- every kind of HP driver in a real print queue:"; printf '%s' "$summary"
+        echo "-- what cupsd says about hpv1-x86 and HP's filters in the emulated queues:"
+        sudo grep -E 'hpv1q_[A-Za-z0-9]+_emu' /var/log/cups/error_log 2>/dev/null \
+            | grep -iE 'hpv1-x86|crash|sandbox|deny|stopped|signal|exited' | sed -E 's/^[A-Z] \[[^]]*\] //' | head -60
+        echo "-- sandbox denials:"
+        sudo log show --last 20m --style compact --predicate 'sender == "Sandbox" OR eventMessage CONTAINS[c] "deny("' 2>/dev/null \
+            | grep -iE 'hpv1|cups' | head -30
+    }
+    queue_test
     # (not the P1102w: cupsfilter gives no DEVICE_URI, and HP's filter crashes without one, under
     # Rosetta as in hpv1-x86; the page above, with DEVICE_URI set, covers it)
 fi
