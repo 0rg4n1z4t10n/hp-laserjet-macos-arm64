@@ -45,16 +45,22 @@ PKG=$(find "$MNT" -maxdepth 2 -name '*.pkg' | head -1)
 if ! pkgutil --check-signature "$PKG" 2>&1 | grep -q "Status: signed Apple Software"; then
     echo "HP package is not signed by Apple; stopping"; exit 1
 fi
-pkgutil --expand-full "$PKG" "$WORK/x" >/dev/null || exit 1
+# The unpacked package can be kept between runs (HP_EXPANDED=dir).
+X=${HP_EXPANDED:-$WORK/x}
+if [ ! -d "$X" ]; then
+    pkgutil --expand-full "$PKG" "$X" >/dev/null || exit 1
+fi
 hdiutil detach -quiet "$MNT"
-X=$WORK/x
 
 # Copy HP's printer folder into place (what the installer would put in
 # /Library/Printers/hp), so the filters find their resources.
 HPDIR=$(find "$X" -type d -path '*/Payload/Library/Printers/hp' | head -1)
 [ -n "$HPDIR" ] || { echo "no Library/Printers/hp in the package"; exit 1; }
-sudo mkdir -p /Library/Printers/hp
-sudo ditto "$HPDIR" /Library/Printers/hp
+if [ ! -f /Library/Printers/hp/.hp-oracle ]; then
+    sudo mkdir -p /Library/Printers/hp
+    sudo ditto "$HPDIR" /Library/Printers/hp
+    sudo touch /Library/Printers/hp/.hp-oracle
+fi
 log "HP filters:"; ls -l /Library/Printers/hp/filter 2>/dev/null | head -20
 
 # HP's laser printer files, with the products each covers.
@@ -76,11 +82,15 @@ log "HP laser printer files: $(cut -f2 "$WORK/hp-ppds.tsv" | sort -u | wc -l | t
 $PY tests/make-oracle-pdf.py 612 792 "$WORK/oracle-letter.pdf"
 $PY tests/make-oracle-pdf.py 595 842 "$WORK/oracle-a4.pdf"
 # name  pdf  media  extra filter options
-cat > "$WORK/cases.txt" <<EOF
-letter $WORK/oracle-letter.pdf Letter
-a4 $WORK/oracle-a4.pdf A4
-testpage $ROOT/tests/testpage.pdf Letter
-EOF
+# ORACLE_CASES picks some of them (default: all three).
+: > "$WORK/cases.txt"
+for c in ${ORACLE_CASES:-letter a4 testpage}; do
+    case $c in
+    letter) echo "letter $WORK/oracle-letter.pdf Letter" ;;
+    a4) echo "a4 $WORK/oracle-a4.pdf A4" ;;
+    testpage) echo "testpage $ROOT/tests/testpage.pdf Letter" ;;
+    esac >> "$WORK/cases.txt"
+done
 
 models=("$@")
 if [ ${#models[@]} = 0 ]; then
@@ -120,15 +130,16 @@ for model in "${models[@]}"; do
         fi
         # HP's filter.  No printer is attached: give it no back channel, and a
         # file device so it does not try to send firmware or ask for status.
+        t0=$(date +%s)
         perl -e 'alarm shift; exec @ARGV' ${HP_TIMEOUT:-60} \
         env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin PPD="$hp_ppd" DEVICE_URI=file:///dev/null \
             CONTENT_TYPE=application/vnd.cups-raster FINAL_CONTENT_TYPE=printer/hp \
             PRINTER=oracle TMPDIR="$WORK" LANG=en_US.UTF-8 \
             "$hp_flt" 1 oracle oracle 1 "media=$media" "$WORK/in.ras" \
             > "$WORK/hp.out" 2> "$d/hp-filter.log" < /dev/null
-        echo "exit $?" >> "$d/hp-filter.log"
+        echo "exit $?, $(( $(date +%s) - t0 )) s" >> "$d/hp-filter.log"
         if [ -n "${ORACLE_VERBOSE:-}" ]; then
-            echo "-- HP filter log ($model $case):"; tail -25 "$d/hp-filter.log"
+            echo "-- HP filter log ($model $case):"; head -8 "$d/hp-filter.log"; echo ...; tail -12 "$d/hp-filter.log"
             echo "-- raster log:"; tail -5 "$d/raster.log"
             ls -l "$WORK/in.ras" "$WORK/hp.out"
         fi
@@ -141,11 +152,18 @@ for model in "${models[@]}"; do
             # pick the decoder from the stream itself.
             magic=$(LC_ALL=C grep -a -o -m1 -E 'JZJZ|,XQX' "$WORK/$who.out" | head -1)
             wd=zjsdecode; [ "$magic" = ",XQX" ] && wd=xqxdecode
-            "$B/$wd" -d "$WORK/dec/$who" < "$WORK/$who.out" > "$d/$who.decoded.txt" 2>&1 || true
+            perl -e 'alarm shift; exec @ARGV' 60 "$B/$wd" -d "$WORK/dec/$who" \
+                < "$WORK/$who.out" > "$d/$who.decoded.txt" 2>&1 || echo "decoder exit $?" >> "$d/$who.decoded.txt"
+            if [ -n "${ORACLE_VERBOSE:-}" ]; then
+                echo "-- $who stream start ($(wc -c < "$WORK/$who.out" | tr -d ' ') bytes, magic '$magic'):"
+                xxd -l 320 "$WORK/$who.out"
+                echo "-- $who decoded ($wd):"; head -45 "$d/$who.decoded.txt"
+            fi
             echo "$(wc -c < "$WORK/$who.out" | tr -d ' ') bytes, $wd" > "$d/$who.size"
         done
         $PY tests/oracle-compare.py "$d" "$WORK/dec" > "$d/compare.txt" 2>&1
         echo "$model $case: $(head -1 "$d/compare.txt")" | tee -a "$SUMMARY"
+        sed 1d "$d/compare.txt" | sed 's/^/    /' 
     done < "$WORK/cases.txt"
 done
 log "summary"

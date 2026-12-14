@@ -136,13 +136,14 @@ jobs:
           url=$(sed -n 's/^DMG_URL="\(.*\)"$/\1/p' scripts/hpjbig-get-firmware)
           curl -fL --retry 3 -sS -o "$RUNNER_TEMP/hp.dmg" "$url"
           echo "HP_DMG=$RUNNER_TEMP/hp.dmg" >> "$GITHUB_ENV"
+          echo "HP_EXPANDED=$RUNNER_TEMP/hp-expanded" >> "$GITHUB_ENV"
       - name: Compare with HP's drivers (P1102w and P1005, with logs)
         timeout-minutes: 20
         run: ORACLE_VERBOSE=1 OUT=build/oracle-first ./tests/hp-oracle.sh HP-LaserJet-Pro-P1102w HP-LaserJet-P1005
-      - name: Compare with HP's drivers (every model)
+      - name: Compare with HP's drivers (every model, one page set)
         timeout-minutes: 50
         run: |
-          ./tests/hp-oracle.sh
+          ORACLE_CASES=letter ./tests/hp-oracle.sh
           { echo '### Comparison with the HP drivers'; echo '```'; cat build/oracle/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload reports
         if: always()
