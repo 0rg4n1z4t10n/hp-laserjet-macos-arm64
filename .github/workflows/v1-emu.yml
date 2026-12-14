@@ -54,6 +54,7 @@ jobs:
             build/v1-emu/*.out
             build/v1-emu/*.err
             build/v1-emu/*.trace
+            build/v1-emu/*.log
 
   envcheck:
     if: ${{ !github.event.repository.private && github.event_name == 'workflow_dispatch' && inputs.envcheck }}

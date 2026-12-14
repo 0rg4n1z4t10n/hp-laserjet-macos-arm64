@@ -124,7 +124,37 @@ if [ -n "${HP_DMG:-}" ]; then
         unset PPD DEVICE_URI CONTENT_TYPE FINAL_CONTENT_TYPE PRINTER
     }
     page_test p1102w "$P1100"
-    page_test p1005 "$ZJS"
+
+    # The same through CUPS's own filter chain (cupsfilter), the way a print job runs: HP's printer
+    # file as is (macOS runs the Intel filter with Rosetta), then with the filter line pointing to a
+    # script that runs it in hpv1-x86.
+    cups_test() {   # name filter
+        local n=$1 f=$2 d=/Library/Printers/hpv1test
+        [ -f "$B/$n.ppd" ] || { echo "FAIL: no printer file for $n"; FAILS=$((FAILS+1)); return; }
+        sudo mkdir -p "$d"
+        sudo install -m 755 "$B/hpv1-x86" "$d/hpv1-x86"
+        printf '#!/bin/sh\nexec %s/hpv1-x86 %s "$@"\n' "$d" "$f" | sudo tee "$d/$n-filter" > /dev/null
+        sudo chmod 755 "$d/$n-filter"; sudo chown -R root:wheel "$d"
+        sed "s#$f#$d/$n-filter#g" "$B/$n.ppd" > "$B/$n-emu.ppd"
+        grep -n "cupsFilter" "$B/$n-emu.ppd"
+        local w t0
+        for w in rosetta emu; do
+            local ppd=$B/$n.ppd; [ $w = emu ] && ppd=$B/$n-emu.ppd
+            t0=$SECONDS
+            limit 700 cupsfilter -p "$ppd" -o media=Letter -o page-ranges=1 tests/testpage.pdf \
+                > "$B/$n-cups-$w.prn" 2> "$B/$n-cups-$w.log" < /dev/null
+            echo "cupsfilter $n $w: exit $? in $((SECONDS - t0)) s, $(wc -c < "$B/$n-cups-$w.prn") bytes"
+            grep -v "^DEBUG2\|^DEBUG: \(width\|height\|bytes\|pageNumber\|dm\|CUPS\|tray\|halftone\|number\|planes\|horizontal\|vertical\|working\|destination\)" \
+                "$B/$n-cups-$w.log" | tail -25
+        done
+        local a b
+        a=$(shasum -a 256 < "$B/$n-cups-rosetta.prn"); b=$(shasum -a 256 < "$B/$n-cups-emu.prn")
+        echo "Rosetta $a"; echo "hpv1-x86 $b"
+        if [ "$a" = "$b" ] && [ "$(wc -c < "$B/$n-cups-rosetta.prn")" -gt 10000 ]; then echo "PASS: $n page through CUPS same as Rosetta"
+        else echo "FAIL: $n page through CUPS"; FAILS=$((FAILS+1)); cmp "$B/$n-cups-rosetta.prn" "$B/$n-cups-emu.prn" | head -3; fi
+    }
+    cups_test p1005 "$ZJS"
+    cups_test p1102w "$P1100"
 fi
 echo "failures: $FAILS"
 exit $FAILS
