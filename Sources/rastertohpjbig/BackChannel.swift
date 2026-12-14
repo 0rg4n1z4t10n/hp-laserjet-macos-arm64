@@ -17,9 +17,19 @@ final class BackChannelStatus {
     private var lastData = time(nil)
     private var closed = false
 
+    /// Whether file descriptor 3 is CUPS's back channel (a pipe or socket
+    /// from the backend).  Checked when the filter starts, before it opens
+    /// anything that could get descriptor 3 itself, such as the raster file.
+    static let present: Bool = {
+        var st = stat()
+        guard fstat(3, &st) == 0 else { return false }
+        let kind = st.st_mode & S_IFMT
+        return kind == S_IFIFO || kind == S_IFSOCK
+    }()
+
     /// Nil when there is no back channel (the filter run by hand or in tests).
     static func start() -> BackChannelStatus? {
-        guard fcntl(3, F_GETFL) >= 0 else { return nil }
+        guard present else { return nil }
         let s = BackChannelStatus()
         let t = Thread { s.loop() }
         t.stackSize = 1 << 20

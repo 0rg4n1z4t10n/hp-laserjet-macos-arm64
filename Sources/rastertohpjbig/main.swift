@@ -16,6 +16,7 @@ let version = ProcessInfo.processInfo.environment["HPJBIG_VERSION_OVERRIDE"] ?? 
 let firmwareDir = "/Library/Printers/hpjbig/firmware"
 
 setvbuf(stderr, nil, _IONBF, 0)
+_ = BackChannelStatus.present   // before the PPD or raster file can take descriptor 3
 let env = ProcessInfo.processInfo.environment
 let verbose = env["HPJBIG_DEBUG"] != nil
 
