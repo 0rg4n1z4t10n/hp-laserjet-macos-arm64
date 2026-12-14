@@ -6,6 +6,10 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  # Publishing a release on GitHub's Releases page (tag vX.Y.Z on master)
+  # builds it and attaches the installer.
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -333,5 +337,13 @@ jobs:
           pkg=dist/hpjbig-$(cat VERSION).pkg
           test -f "$pkg"
           shasum -a 256 "$pkg" | sed 's|dist/||' > dist/SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" "$pkg" dist/SHA256SUMS.txt \
-            --title "hpjbig $(cat VERSION)" --notes-file "release-notes/$GITHUB_REF_NAME.md" --verify-tag
+          # The release may already exist (made on the Releases page, or by
+          # the other of the two events a new tag can start).
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$pkg" dist/SHA256SUMS.txt --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "hpjbig $(cat VERSION)" \
+              --notes-file "release-notes/$GITHUB_REF_NAME.md"
+          else
+            gh release create "$GITHUB_REF_NAME" "$pkg" dist/SHA256SUMS.txt --title "hpjbig $(cat VERSION)" \
+              --notes-file "release-notes/$GITHUB_REF_NAME.md" --verify-tag
+          fi
