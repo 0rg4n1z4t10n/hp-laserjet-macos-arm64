@@ -74,6 +74,7 @@ if [ -n "${HP_DMG:-}" ]; then
         fi
     done
     rm -f "$B/cand.ppd"
+    rm -rf "$B/ppds"; mkdir -p "$B/ppds"; cp "$P"/Library/Printers/PPDs/Contents/Resources/* "$B/ppds/"
     rm -rf "$X"; mkdir -p "$MNT"
     hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$HP_DMG" || exit 1
     PKG=$(find "$MNT" -maxdepth 2 -name '*.pkg' | head -1)
@@ -184,6 +185,68 @@ if [ -n "${HP_DMG:-}" ]; then
         fi
     }
     cups_test p1005 "$ZJS"
+
+    # Every kind of HP driver (one printer each, as in v1/probe): the same page through cupsfilter
+    # under Rosetta and with each of HP's Intel-only filters run in hpv1-x86.  Not counted as
+    # failures yet; this shows how far the emulator gets.
+    kinds_test() {
+        local d=/Library/Printers/hpv1test summary=""
+        sudo mkdir -p "$d"; sudo install -m 755 "$B/hpv1-x86" "$d/hpv1-x86"
+        while IFS=$'\t' read -r name nick; do
+            local ppd="" p
+            for p in "$B"/ppds/*; do
+                { gzip -dc "$p" 2>/dev/null || cat "$p"; } | LC_ALL=C grep -a -q -F "$nick" && { ppd=$p; break; }
+            done
+            [ -n "$ppd" ] || { summary+="$name: no printer file"$'\n'; continue; }
+            { gzip -dc "$ppd" 2>/dev/null || cat "$ppd"; } > "$B/k-$name.ppd"
+            cp "$B/k-$name.ppd" "$B/k-$name-emu.ppd"
+            local wrapped="" prog
+            for prog in $(sed -n 's/^\*cupsFilter2\{0,1\}: *"\([^"]*\)".*/\1/p' "$B/k-$name.ppd" | awk '{print $NF}' | sort -u); do
+                case $prog in /Library/Printers/hp/*) ;; *) continue ;; esac
+                [ -f "$prog" ] || continue
+                lipo -archs "$prog" 2>/dev/null | grep -qw arm64 && continue
+                local w=$d/k-$name-$(basename "$prog")
+                printf '#!/bin/sh\nHPV1_X86_LOG=/tmp/hpv1-x86-errors.log; export HPV1_X86_LOG\nexec %s/hpv1-x86 %s "$@"\n' "$d" "$prog" | sudo tee "$w" > /dev/null
+                sudo chmod 755 "$w"
+                sed -i '' "s#$prog#$w#g" "$B/k-$name-emu.ppd"
+                wrapped+="$(basename "$prog") "
+            done
+            sudo chown -R root:wheel "$d"
+            [ -n "$wrapped" ] || { summary+="$name: no Intel-only HP filter"$'\n'; continue; }
+            local t0 r rc e
+            for r in rosetta emu; do
+                local pp=$B/k-$name.ppd; [ $r = emu ] && pp=$B/k-$name-emu.ppd
+                t0=$SECONDS
+                limit 150 cupsfilter -e -p "$pp" -m printer/foo -o media=Letter -o page-ranges=1 tests/testpage.pdf \
+                    > "$B/k-$name-$r.prn" 2> "$B/k-$name-$r.log" < /dev/null
+                rc=$?; e=$((SECONDS - t0))
+                eval "rc_$r=\$rc; t_$r=\$e"
+            done
+            local ra=$(wc -c < "$B/k-$name-rosetta.prn" | tr -d ' ') ea=$(wc -c < "$B/k-$name-emu.prn" | tr -d ' ') same=no
+            cmp -s "$B/k-$name-rosetta.prn" "$B/k-$name-emu.prn" && same=yes
+            summary+="$name ($wrapped): Rosetta exit $rc_rosetta, $ra bytes, ${t_rosetta} s; hpv1-x86 exit $rc_emu, $ea bytes, ${t_emu} s; same: $same"$'\n'
+            if [ $same = no ]; then
+                echo "-- $name in hpv1-x86, messages:"
+                grep -v '^DEBUG' "$B/k-$name-emu.log" | head -12
+                grep -h "hpv1-x86" "$B/k-$name-emu.log" | head -5
+            fi
+        done <<'KINDS'
+M1132	NickName: "HP LaserJet Professional M1130 MFP
+CLJ2600	NickName: "HP Color LaserJet 2600
+CP1025	NickName: "HP LaserJet CP1025,
+M125	NickName: "HP LaserJet Pro MFP M125-M126
+LJ1010	NickName: "hp LaserJet 1010
+PostScript	hpPostProcessing
+Deskjet	Deskjet.driver
+Inkjet4	Inkjet4.driver
+Photosmart	Photosmart.driver
+Designjet	Designjet1Raster
+Fax	rastertofax
+KINDS
+        echo "-- every kind of HP driver:"; printf '%s' "$summary"
+        echo "-- emulator errors:"; cat /tmp/hpv1-x86-errors.log 2>/dev/null | tail -20
+    }
+    kinds_test
     # (not the P1102w: cupsfilter gives no DEVICE_URI, and HP's filter crashes without one, under
     # Rosetta as in hpv1-x86; the page above, with DEVICE_URI set, covers it)
 fi
