@@ -132,6 +132,7 @@ if [ -n "${HP_DMG:-}" ]; then
         limit 300 "$B/hpv1-x86" "$P1100" 1 test test 1 media=Letter "$B/p1102w.ras" > /dev/null 2>&1 < /dev/null &
         pid=$!
         sleep 6
+        kid=$(pgrep -P "$pid" | head -1); [ -n "$kid" ] && pid=$kid
         sample "$pid" 8 -file "$B/p1102w-sample.txt" > /dev/null 2>&1
         wait "$pid"
     )

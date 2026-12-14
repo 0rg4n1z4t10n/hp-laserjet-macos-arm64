@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <libproc.h>
 #include <limits.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
@@ -462,13 +463,14 @@ static void *read_x86_slice(const char *path, size_t *len)
    programs must load.  Hold that range from the start and give it back just before the Intel
    program goes there. */
 static mach_vm_address_t resv_lo, resv_hi;
+static bool held_from_start;
 
 __attribute__((constructor(101))) static void hold_window(void)
 {
     mach_vm_address_t a = 0x100000000ULL;
     if (mach_vm_allocate(mach_task_self(), &a, WINDOW_END - a, VM_FLAGS_FIXED) == KERN_SUCCESS) {
         mach_vm_protect(mach_task_self(), a, WINDOW_END - a, true, VM_PROT_NONE);
-        resv_lo = a; resv_hi = WINDOW_END;
+        resv_lo = a; resv_hi = WINDOW_END; held_from_start = true;
     }
 }
 
@@ -521,8 +523,16 @@ static struct image load_image(const char *path, bool main_exe)
                         (unsigned long long)lo, (unsigned long long)hi);
                 mach_vm_address_t r = lo; mach_vm_size_t rs; vm_region_basic_info_data_64_t bi;
                 mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t on;
-                if (mach_vm_region(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on) == KERN_SUCCESS && r < hi)
-                    die("%s must load at %#llx, where this process already has memory", path, (unsigned long long)lo);
+                if (mach_vm_region(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &cnt, &on) == KERN_SUCCESS && r < hi) {
+                    vm_region_extended_info_data_t xi; mach_vm_address_t xr = r; mach_vm_size_t xs;
+                    mach_msg_type_number_t xc = VM_REGION_EXTENDED_INFO_COUNT;
+                    unsigned tag = mach_vm_region(mach_task_self(), &xr, &xs, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&xi, &xc, &on) ? 0 : xi.user_tag;
+                    char fn[PATH_MAX] = "";
+                    proc_regionfilename(getpid(), r, fn, sizeof fn);
+                    die("%s must load at %#llx, where this process already has memory (%#llx-%#llx, protection %d, tag %u, %s; held from start: %s)",
+                        path, (unsigned long long)lo, (unsigned long long)r, (unsigned long long)(r + rs), bi.protection, tag,
+                        fn[0] ? fn : "no file", held_from_start ? "yes" : "no");
+                }
                 /* where the kernel would let us have those addresses, hold them, so nothing of
                    ours or of the Intel program's lands where the Intel code sees its window */
                 for (uint64_t p = DOWN(lo, HPAGE); p < hi; p += HPAGE) {
