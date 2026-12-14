@@ -455,6 +455,27 @@ static void *read_x86_slice(const char *path, size_t *len)
     return mh;
 }
 
+/* Our own binary sits at 0x180000000, so the 2 GB below it is the first free space the kernel
+   hands out: a file mapping or Unicorn's code buffer would land exactly where older Intel
+   programs must load.  Hold that range from the start and give it back just before the Intel
+   program goes there. */
+static mach_vm_address_t resv_lo, resv_hi;
+
+__attribute__((constructor(101))) static void hold_window(void)
+{
+    mach_vm_address_t a = 0x100000000ULL;
+    if (mach_vm_allocate(mach_task_self(), &a, WINDOW_END - a, VM_FLAGS_FIXED) == KERN_SUCCESS) {
+        mach_vm_protect(mach_task_self(), a, WINDOW_END - a, true, VM_PROT_NONE);
+        resv_lo = a; resv_hi = WINDOW_END;
+    }
+}
+
+static void release_window(void)
+{
+    if (resv_hi) mach_vm_deallocate(mach_task_self(), resv_lo, resv_hi - resv_lo);
+    resv_lo = resv_hi = 0;
+}
+
 static struct image load_image(const char *path, bool main_exe)
 {
     size_t len;
@@ -474,6 +495,7 @@ static struct image load_image(const char *path, bool main_exe)
     mach_vm_address_t at = lo;
     kern_return_t kr = KERN_FAILURE;
     bool pie = !main_exe || (mh->flags & MH_PIE);
+    if (main_exe) release_window();
     if (main_exe && lo % HPAGE == 0)
         kr = mach_vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED);
     if (kr != KERN_SUCCESS) {
