@@ -880,6 +880,7 @@ static struct { uint64_t threadstart, wqthread, pthsize; uint32_t tsd_offset, mt
 
 struct sig { uint64_t handler, tramp, mask, flags; };
 static struct sig sigs[32];
+static char guest_exe[PATH_MAX];       /* the Intel program, as the kernel would name it */
 
 static void run_guest(uint64_t pc);
 static void dump_state(const char *why);
@@ -1659,6 +1660,16 @@ static void hook_syscall(uc_engine *u, void *user)
             uc_emu_stop(uc);
             keep_regs = true;
             break;
+        case 336:                               /* proc_info: our own path is the Intel program's */
+            if (a[0] == 2 && a[2] == 11 && ((int)a[1] == getpid() || (int)a[1] == 0) && a[4]) {   /* PIDINFO, PIDPATHINFO */
+                size_t len = strlen(guest_exe);
+                if (a[5] < len + 1) { err = true; r0 = ENOMEM; break; }
+                memcpy((void *)(uintptr_t)a[4], guest_exe, len + 1);
+                r0 = 0;
+                break;
+            }
+            handled = false;
+            break;
         case 2: case 66: case 59: case 244:     /* fork, vfork, execve, posix_spawn: not yet */
             fprintf(stderr, "hpv1-x86: the program wants to start another program (%s), which isn't supported yet\n", unix_name(num));
             err = true; r0 = ENOTSUP;
@@ -1844,7 +1855,7 @@ int main(int argc, char **argv)
         return 2;
     }
     HPAGE = (uint64_t)getpagesize();
-    char exe[PATH_MAX];
+    char *exe = guest_exe;
     if (!realpath(argv[argi], exe)) die("%s: %s", argv[argi], strerror(errno));
 
     ts = calloc(1, sizeof *ts);
