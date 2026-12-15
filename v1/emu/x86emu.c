@@ -680,6 +680,50 @@ static void new_engine(void)
 
 static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
+/* Intel code counts Mach time in ns (we say so in mach_timebase_info and in the commpage);
+   this kernel counts in its own ticks (24 MHz here). Times the Intel code hands the kernel
+   in Mach units are turned into ticks, or a 15 s timeout would wait about ten minutes. */
+static mach_timebase_info_data_t host_tb;
+static uint64_t ns_to_ticks(uint64_t ns)
+{
+    if (!host_tb.denom) mach_timebase_info(&host_tb);
+    if (host_tb.numer == host_tb.denom || ns >= (1ULL << 62)) return ns;      /* "forever" stays forever */
+    return (uint64_t)(((__uint128_t)ns * host_tb.denom + host_tb.numer / 2) / host_tb.numer);
+}
+static uint64_t ticks_to_ns(uint64_t t)
+{
+    if (!host_tb.denom) mach_timebase_info(&host_tb);
+    if (host_tb.numer == host_tb.denom || t >= (1ULL << 62) / 64) return t;
+    return (uint64_t)(((__uint128_t)t * host_tb.numer) / host_tb.denom);
+}
+
+#define EVFILT_TIMER_ (-7)
+#define NOTE_MACHTIME_ 0x100
+#define NOTE_LEEWAY_ 0x10
+/* kevent, kevent64, kevent_qos, kevent_id: a copy of the change list with Mach-time timers
+   in ticks. Returns the copy (to free after the call) or NULL when nothing needed changing. */
+static void *kevent_times(long num, uint64_t *a)
+{
+    int n = (int)a[2];
+    if (!a[1] || n <= 0) return NULL;
+    size_t sz = num == 363 ? 32 : num == 369 ? 48 : 72;
+    size_t ofilter = 8, offlags = num == 374 || num == 375 ? 24 : 12, odata = num == 374 || num == 375 ? 32 : 16;
+    size_t oleeway = num == 369 ? 40 : num == 363 ? 0 : 48;     /* ext[1] */
+    uint8_t *src = (uint8_t *)(uintptr_t)a[1], *copy = NULL;
+    for (int i = 0; i < n; i++) {
+        uint8_t *e = src + i * sz;
+        if (*(int16_t *)(e + ofilter) != EVFILT_TIMER_) continue;
+        uint32_t ff = *(uint32_t *)(e + offlags);
+        if (!(ff & NOTE_MACHTIME_)) continue;
+        if (!copy) { copy = malloc(n * sz); memcpy(copy, src, n * sz); }
+        uint8_t *c = copy + i * sz;
+        *(uint64_t *)(c + odata) = ns_to_ticks(*(uint64_t *)(e + odata));
+        if (oleeway && (ff & NOTE_LEEWAY_)) *(uint64_t *)(c + oleeway) = ns_to_ticks(*(uint64_t *)(e + oleeway));
+    }
+    if (copy) a[1] = (uint64_t)(uintptr_t)copy;
+    return copy;
+}
+
 /* ---------- the lock: one Intel thread at a time ---------- */
 
 static pthread_mutex_t gil_m = PTHREAD_MUTEX_INITIALIZER;
@@ -780,6 +824,7 @@ static struct sig sigs[32];
 
 static void run_guest(uint64_t pc);
 static void dump_state(const char *why);
+static void on_alarm(int sig);
 
 /* rsp for entering a thread at an entry point that starts "push rbp; mov rbp,rsp;
    sub rsp,N; call ...": what makes the call's target see the stack as after a call */
@@ -1340,6 +1385,25 @@ static void hook_syscall(uc_engine *u, void *user)
             }
             break;
         }
+        case 90:                                /* mach_wait_until(deadline) */
+            a[0] = ns_to_ticks(a[0]);
+            handled = false;
+            break;
+        case 93:                                /* mk_timer_arm(name, expire_time) */
+            a[1] = ns_to_ticks(a[1]);
+            handled = false;
+            break;
+        case 95:                                /* mk_timer_arm_leeway(name, flags, expire_time, leeway) */
+            a[2] = ns_to_ticks(a[2]);
+            a[3] = ns_to_ticks(a[3]);
+            handled = false;
+            break;
+        case 94: {                              /* mk_timer_cancel(name, &result_time) */
+            uint64_t *out = (uint64_t *)(uintptr_t)a[1];
+            r0 = host_call(-num, a).x0;
+            if (out && r0 == KERN_SUCCESS) *out = ticks_to_ns(*out);
+            break;
+        }
         case 47:                                /* mach_msg2(msg, options, bits|size, remote|local, voucher|id, ...) */
             if ((a[1] & 3) == 3 && (uint32_t)a[3] == mach_task_self() && (a[4] >> 32) == 8000) {
                 /* task_restartable_ranges_register: the arm64 kernel won't take Intel ranges.
@@ -1382,6 +1446,13 @@ static void hook_syscall(uc_engine *u, void *user)
                 sigs[s].tramp = n[1];
                 sigs[s].mask = *(uint32_t *)(n + 2);
                 sigs[s].flags = *((uint32_t *)(n + 2) + 1);
+                /* Intel handlers don't run yet, but what the program ignores is ignored for real:
+                   a filter that ignores SIGPIPE must not die when the backend goes away. A
+                   handler for SIGPIPE means the same thing to us: write() then returns EPIPE. */
+                if (s != SIGKILL && s != SIGSTOP) {
+                    if (n[0] == 1 || (s == SIGPIPE && n[0] > 1)) signal(s, SIG_IGN);
+                    else if (n[0] == 0) signal(s, s == SIGTERM || s == SIGALRM ? on_alarm : SIG_DFL);
+                }
             }
             break;
         }
@@ -1527,9 +1598,11 @@ static void hook_syscall(uc_engine *u, void *user)
             handled = false;
         }
         if (!handled) {
+            void *kcopy = num == 363 || num == 369 || num == 374 || num == 375 ? kevent_times(num, a) : NULL;
             gil_unlock();
             struct hostret hr = host_call(num, a);
             gil_lock();
+            free(kcopy);
             r0 = hr.x0; r1 = hr.x1; err = hr.err;
         }
         if (trace) {

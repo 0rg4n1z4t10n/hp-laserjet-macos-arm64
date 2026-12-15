@@ -318,7 +318,7 @@ KINDS
                 if [ $r = emu ] && [ -n "$job" ]; then
                     sudo grep -F "[Job $job]" /var/log/cups/error_log > "$B/q-$name-job.log" 2>/dev/null
                     echo "-- $name in a queue, job $job, what cupsd logged about the filters:"
-                    grep -E 'hpv1-x86|  thread|  lock|stats|ERROR|crash|stopped|exited|signal|Sandbox|PID' "$B/q-$name-job.log" \
+                    grep -E 'hpv1-x86|thread 0x|lock holder|stats|ERROR|crash|stopped|exited|signal|Sandbox|PID' "$B/q-$name-job.log" \
                         | grep -v 'hpv1-x86: [a-z_0-9]*(' | sed -E 's/^[A-Z] \[[^]]*\] \[Job [0-9]+\] //' | cut -c1-200 | head -30
                 fi
                 sudo lpadmin -x "$q"
