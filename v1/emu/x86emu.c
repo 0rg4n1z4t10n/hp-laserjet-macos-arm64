@@ -472,14 +472,33 @@ static mach_vm_address_t resv_lo, resv_hi;
 static bool held_from_start;
 
 /* The linker ignores -image_base for this arm64 program, so the kernel puts it at
-   0x100000000 plus a random slide, and now and then that lands inside the window HP's
-   programs need. Then we start ourselves again (same process, new slide), a few times. */
+   0x100000000 plus a random slide, often inside the window HP's programs need. HP's
+   programs are small and load at its start, so what matters is the first HOLD_MIN bytes:
+   hold the whole window if we can, else as much of it as lies below us; when even the
+   first HOLD_MIN are taken, start ourselves again (same process, new slide), a few times. */
+#define HOLD_MIN (64ULL << 20)
+static bool hold_range(mach_vm_address_t lo, mach_vm_address_t hi)
+{
+    mach_vm_address_t a = lo;
+    if (mach_vm_allocate(mach_task_self(), &a, hi - lo, VM_FLAGS_FIXED) != KERN_SUCCESS) return false;
+    mach_vm_protect(mach_task_self(), a, hi - lo, true, VM_PROT_NONE);
+    resv_lo = lo; resv_hi = hi; held_from_start = true;
+    return true;
+}
 __attribute__((constructor(101))) static void hold_window(int argc, char **argv, char **envp, char **apple)
 {
-    mach_vm_address_t a = 0x100000000ULL;
-    if (mach_vm_allocate(mach_task_self(), &a, WINDOW_END - a, VM_FLAGS_FIXED) == KERN_SUCCESS) {
-        mach_vm_protect(mach_task_self(), a, WINDOW_END - a, true, VM_PROT_NONE);
-        resv_lo = a; resv_hi = WINDOW_END; held_from_start = true;
+    const mach_vm_address_t lo = 0x100000000ULL;
+    if (hold_range(lo, WINDOW_END)) { unsetenv("HPV1_X86_TRIES"); return; }
+    /* the lowest thing in the window */
+    mach_vm_address_t r = lo;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t obj;
+    mach_vm_address_t first = WINDOW_END;
+    if (mach_vm_region(mach_task_self(), &r, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj) == KERN_SUCCESS)
+        first = r < lo ? lo : r;
+    if (first >= lo + HOLD_MIN && hold_range(lo, first < WINDOW_END ? first : WINDOW_END)) {
         unsetenv("HPV1_X86_TRIES");
         return;
     }
@@ -722,6 +741,46 @@ static void *kevent_times(long num, uint64_t *a)
     }
     if (copy) a[1] = (uint64_t)(uintptr_t)copy;
     return copy;
+}
+
+/* Memory a received Mach message brings out of line is mapped by the kernel; it belongs to
+   the Intel program, which frees it later (MIG, XPC, Security), so it must count as its own. */
+static void own_ool(uint64_t addr, uint64_t size)
+{
+    if (!addr || !size) return;
+    uint64_t lo = DOWN(addr, HPAGE), hi = UP(addr + size, HPAGE);
+    owned_add(lo, hi);
+    gprot_set(lo, hi - lo, PROT_READ | PROT_WRITE);
+    uc_forget(lo, hi);
+}
+static void note_ool(uint64_t msg)
+{
+    if (!msg) return;
+    const uint32_t *h = (const uint32_t *)(uintptr_t)msg;
+    if (!(h[0] & 0x80000000u)) return;                  /* MACH_MSGH_BITS_COMPLEX */
+    uint32_t n = h[6], size = h[1];
+    if (size < 28 || size > (64u << 20)) return;
+    const uint8_t *d = (const uint8_t *)(h + 7), *end = (const uint8_t *)h + size;
+    for (uint32_t i = 0; i < n && d + 12 <= end; i++) {
+        uint8_t type = d[11];
+        if (type == 0) { d += 12; continue; }           /* a port */
+        if (d + 16 > end) break;
+        uint64_t addr; memcpy(&addr, d, 8);
+        uint32_t len; memcpy(&len, d + 12, 4);
+        if (type == 1 || type == 3) own_ool(addr, len);             /* memory */
+        else if (type == 2) own_ool(addr, (uint64_t)len * 4);        /* an array of ports */
+        d += 16;
+    }
+}
+/* messages a kevent call or the kernel's thread pool received (EVFILT_MACHPORT, ext[0]) */
+static void note_kevent_ool(const uint8_t *ev, int n, size_t sz, size_t ofilter, size_t oext0)
+{
+    for (int i = 0; i < n; i++) {
+        const uint8_t *e = ev + (size_t)i * sz;
+        if (*(const int16_t *)(e + ofilter) != -8) continue;
+        uint64_t m; memcpy(&m, e + oext0, 8);
+        if (m) note_ool(m);
+    }
 }
 
 /* ---------- the lock: one Intel thread at a time ---------- */
@@ -1052,6 +1111,7 @@ static void bridge_upcall(uint64_t *wlid, void **events, int *nevents)
     if (n > KQ_LIST_LEN) n = KQ_LIST_LEN;
     uint64_t list = (ts->wq_self - KQ_LIST_LEN * sizeof(struct kevent_qos_h)) & ~15ULL;
     if (n) memcpy((void *)(uintptr_t)list, *events, n * sizeof(struct kevent_qos_h));
+    if (n) note_kevent_ool((const uint8_t *)(uintptr_t)list, n, sizeof(struct kevent_qos_h), 8, 40);
     if (wlid) *(uint64_t *)(uintptr_t)(list - 8) = *wlid;
     uint64_t top = list - 64;
     TRACE("kernel pool thread %#x: %d events%s, flags %#x\n", ts->port, n, wlid ? " (workloop)" : "", flags);
@@ -1421,7 +1481,19 @@ static void hook_syscall(uc_engine *u, void *user)
         default:
             handled = false;
         }
-        if (!handled) { gil_unlock(); r0 = host_call(-num, a).x0; gil_lock(); }
+        if (!handled) {
+            /* where a mach_msg receives, to adopt the memory it brings */
+            uint64_t rcv = 0;
+            if ((num == 31 || num == 32) && (a[1] & 2)) rcv = num == 32 && a[7] ? a[7] : a[0];
+            else if (num == 47 && (a[1] & 2)) {
+                if (a[1] & (1ULL << 32)) {                  /* MACH64_MSG_VECTOR: { data, rcv_addr, sizes } */
+                    const uint64_t *v = (const uint64_t *)(uintptr_t)a[0];
+                    rcv = v[1] ? v[1] : v[0];
+                } else rcv = a[0];
+            }
+            gil_unlock(); r0 = host_call(-num, a).x0; gil_lock();
+            if (rcv && r0 == 0) note_ool(rcv);
+        }
         TRACE("mach %s(%#llx, %#llx, %#llx, %#llx) = %#llx\n", mach_name(num), (unsigned long long)a[0],
               (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)r0);
     } else if (cls == SC_UNIX) {
@@ -1598,12 +1670,15 @@ static void hook_syscall(uc_engine *u, void *user)
             handled = false;
         }
         if (!handled) {
-            void *kcopy = num == 363 || num == 369 || num == 374 || num == 375 ? kevent_times(num, a) : NULL;
+            bool kev = num == 363 || num == 369 || num == 374 || num == 375;
+            void *kcopy = kev ? kevent_times(num, a) : NULL;
             gil_unlock();
             struct hostret hr = host_call(num, a);
             gil_lock();
             free(kcopy);
             r0 = hr.x0; r1 = hr.x1; err = hr.err;
+            if (kev && num != 363 && !err && (int64_t)r0 > 0 && a[3])      /* (plain kevent has no ext[]) */
+                note_kevent_ool((const uint8_t *)(uintptr_t)a[3], (int)r0, num == 369 ? 48 : 72, 8, num == 369 ? 32 : 40);
         }
         if (trace) {
             if (num == 463 || num == 464 || num == 466 || num == 469 || num == 470 || num == 476)   /* openat, fstatat, ... */
