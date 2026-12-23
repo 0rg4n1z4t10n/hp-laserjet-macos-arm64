@@ -4,7 +4,7 @@ name: v1
 # only runs for the v1 branch; master (v0) keeps its own CI.
 on:
   push:
-    branches: [v1]
+    branches: [v1, "claude/**"]
     paths: [v1/probe/**, .github/workflows/v1.yml]
   workflow_dispatch:
 
