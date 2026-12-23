@@ -1,0 +1,7 @@
+#!/bin/bash
+# Runs after the files are in place: get HP's drivers from Apple and put
+# hpv1-run in front of HP's programs.  A failed download doesn't fail the
+# installation; hpv1-setup can be run again later.
+/Library/Printers/hpv1/bin/hpv1-setup --quiet || \
+    echo "hpv1: HP's drivers are not installed yet; run: sudo /Library/Printers/hpv1/bin/hpv1-setup" >&2
+exit 0

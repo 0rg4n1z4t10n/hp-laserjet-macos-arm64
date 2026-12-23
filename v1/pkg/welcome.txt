@@ -1,0 +1,10 @@
+This installs HP's own printer drivers, from Apple's last "HP Printer Drivers" package (5.1.1), on a Mac with Apple silicon.
+
+HP's drivers are not in this installer. While it installs, it downloads Apple's package from Apple (about 600 MB, so this takes a few minutes), checks that Apple signed it, and copies HP's files where Apple's package put them.
+
+HP's printer programs run translated by Rosetta when Rosetta is installed, and in hpv1-x86, an emulator that comes with this installer, when it is not. HP Utility and HP's other apps need Rosetta.
+
+To choose how HP's programs run:   sudo /Library/Printers/hpv1/bin/hpv1-engine auto|rosetta|emulator
+To remove it all:                   sudo /Library/Printers/hpv1/bin/hpv1-uninstall
+
+Free software under the GNU General Public License, version 2: https://github.com/0rg4n1z4t10n/hp-laserjet-macos-arm64

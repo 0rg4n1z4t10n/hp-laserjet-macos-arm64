@@ -7,19 +7,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 B=$ROOT/build/v1-emu
 mkdir -p "$B"
-UC=${UC_PREFIX:-$B/unicorn}
-UC_TAG=${UC_TAG:-2.1.4}
-if [ ! -f "$UC/lib/libunicorn.a" ]; then
-    rm -rf "$B/uc-src" "$B/uc-build"
-    git clone -q --depth 1 --branch "$UC_TAG" https://github.com/unicorn-engine/unicorn.git "$B/uc-src"
-    # faster memory access: written pages go clean, and no exit check after every load and store
-    git -C "$B/uc-src" apply "$ROOT/v1/emu/unicorn-fast-writes.patch" || exit 1
-    cmake -S "$B/uc-src" -B "$B/uc-build" -DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=x86 \
-        -DUNICORN_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$UC" > "$B/uc-cmake.log"
-    cmake --build "$B/uc-build" -j "$(sysctl -n hw.ncpu)" > "$B/uc-build.log"
-    cmake --install "$B/uc-build" > /dev/null
-fi
-cc -O2 -g -Wall -Wextra -Wno-unused-parameter -I"$UC/include" -Wl,-image_base,0x180000000 -o "$B/hpv1-x86" v1/emu/x86emu.c "$UC/lib/libunicorn.a" -lpthread -lm || exit 1
+"$ROOT/v1/emu/build.sh" || exit 1
 otool -l "$B/hpv1-x86" | grep -A4 "segname __PAGEZERO\|segname __TEXT" | grep "segname\|vmaddr\|vmsize" | head -6
 cc -arch x86_64 -O1 -o "$B/hello" v1/emu/tests/hello.c || exit 1
 cc -arch x86_64 -O1 -fobjc-arc -framework Foundation -o "$B/hello-objc" v1/emu/tests/hello.m || exit 1

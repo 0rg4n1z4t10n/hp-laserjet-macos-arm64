@@ -1847,11 +1847,16 @@ static void on_alarm(int sig)
 int main(int argc, char **argv)
 {
     int argi = 1;
-    if (argi < argc && strcmp(argv[argi], "-t") == 0) { trace = 1; argi++; }
+    const char *argv0 = NULL;     /* what the Intel program sees as argv[0] (CUPS passes the queue name) */
+    for (;;) {
+        if (argi < argc && strcmp(argv[argi], "-t") == 0) { trace = 1; argi++; }
+        else if (argi + 1 < argc && strcmp(argv[argi], "--argv0") == 0) { argv0 = argv[argi + 1]; argi += 2; }
+        else break;
+    }
     if (getenv("HPV1_X86_TRACE")) trace = 1;
     if (getenv("HPV1_X86_STATS")) { stats = 1; st.t0 = stat_ns(); }
     if (argi >= argc) {
-        fprintf(stderr, "usage: hpv1-x86 [-t] PROGRAM [ARG...]\n");
+        fprintf(stderr, "usage: hpv1-x86 [-t] [--argv0 NAME] PROGRAM [ARG...]\n");
         return 2;
     }
     HPAGE = (uint64_t)getpagesize();
@@ -1882,7 +1887,7 @@ int main(int argc, char **argv)
 
     int gargc = argc - argi;
     uint64_t gargv[gargc + 1];
-    for (int i = gargc - 1; i >= 0; i--) gargv[i] = push_str(&sp, i == 0 ? argv[argi] : argv[argi + i]);
+    for (int i = gargc - 1; i >= 0; i--) gargv[i] = push_str(&sp, i == 0 ? (argv0 ? argv0 : argv[argi]) : argv[argi + i]);
     gargv[gargc] = 0;
     int nenv = 0;
     while (environ[nenv]) nenv++;

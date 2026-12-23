@@ -1,0 +1,158 @@
+#!/bin/bash
+# hpv1-setup - install HP's own printer drivers on an Apple silicon Mac.
+#
+# HP's drivers belong to HP and are not part of this package.  This script
+# downloads Apple's last "HP Printer Drivers" package (5.1.1, about 600 MB)
+# from Apple's servers, checks that Apple signed it, and copies HP's files
+# where Apple's package put them, except the kernel extension (it has no
+# code and can't load on Apple silicon).
+#
+# Every one of HP's Intel-only programs that CUPS runs (filters and
+# backends) then gets hpv1-run in front of it: HP's program runs translated
+# by Rosetta when Rosetta is installed, and in our emulator (hpv1-x86) when
+# it is not.  HP's apps (HP Utility and the others) and print dialog
+# plug-ins need Rosetta.
+#
+# The installer runs this.  Run it again by hand (with sudo) if the Mac was
+# offline while installing, or to use a copy of Apple's package you already
+# have.
+#
+# Usage: sudo hpv1-setup [--from FILE] [--quiet]
+#   --from FILE  Apple's HewlettPackardPrinterDrivers .dmg or .pkg, or an
+#                expanded package folder
+#   --quiet      no progress bar (as the installer runs it)
+set -euo pipefail
+
+DMG_URL="https://updates.cdn-apple.com/2021/macos/071-46903-20211101-0BD2764A-901C-41BA-9573-C17B8FDC4D90/HewlettPackardPrinterDrivers.dmg"
+PREFIX=/Library/Printers/hpv1
+LIST=$PREFIX/etc/hp-files.txt
+FROM=""
+QUIET=0
+
+log() { echo "hpv1-setup: $*" >&2; }
+die() { log "$*"; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --from) FROM=$2; shift 2 ;;
+        --quiet) QUIET=1; shift ;;
+        -h|--help) sed -n '2,/^set -e/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) die "unknown option $1" ;;
+    esac
+done
+[ "$(id -u)" = 0 ] || die "run me with sudo"
+[ -x "$PREFIX/libexec/hpv1-run" ] || die "$PREFIX/libexec/hpv1-run is missing; install the hpv1 package first"
+
+WORK=$(mktemp -d /tmp/hpv1-setup.XXXXXX)
+MNT=""
+cleanup() {
+    [ -n "$MNT" ] && hdiutil detach -quiet "$MNT" 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# 1. Apple's package
+if [ -z "$FROM" ]; then
+    log "downloading Apple's HP Printer Drivers package (about 600 MB)"
+    flags=(-fL --retry 3 -o "$WORK/hp.dmg")
+    [ $QUIET = 1 ] && flags+=(-sS) || flags+=(--progress-bar)
+    curl "${flags[@]}" "$DMG_URL" || die "could not download $DMG_URL (offline?); run sudo $0 again when online"
+    FROM=$WORK/hp.dmg
+fi
+[ -e "$FROM" ] || die "$FROM: no such file"
+PKG=""
+case "$FROM" in
+    *.dmg)
+        MNT=$WORK/mnt; mkdir -p "$MNT"
+        hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$FROM" || die "cannot open $FROM"
+        PKG=$(find "$MNT" -maxdepth 2 -name '*.pkg' | head -1)
+        [ -n "$PKG" ] || die "no package in $FROM" ;;
+    *.pkg) PKG=$FROM ;;
+esac
+if [ -n "$PKG" ]; then
+    pkgutil --check-signature "$PKG" 2>&1 | grep -q "Status: signed Apple Software" \
+        || die "$PKG is not signed by Apple; not installing it"
+    log "Apple's signature: ok"
+    pkgutil --expand-full "$PKG" "$WORK/x" > /dev/null || die "cannot expand $PKG"
+    X=$WORK/x
+else
+    X=$FROM      # an expanded package folder (already checked by whoever expanded it)
+fi
+P=$(find "$X" -maxdepth 2 -type d -name Payload | head -1)
+[ -n "$P" ] && [ -d "$P/Library/Printers/hp" ] || die "no HP drivers in $FROM"
+
+# 2. HP's files, as Apple's package installed them (owned by root, writable by root only)
+log "copying HP's files"
+mkdir -p "$PREFIX/etc" "$PREFIX/intel"
+new_list=$WORK/files.txt
+: > "$new_list"
+copy() {    # copy SRC_DIR DEST_DIR: like the package would, and remember every file
+    local src=$1 dst=$2
+    [ -d "$src" ] || return 0
+    mkdir -p "$dst"
+    ditto "$src" "$dst"
+    (cd "$src" && find . -type f -o -type l) | sed "s#^\.#$dst#" >> "$new_list"
+}
+copy "$P/Library/Printers/hp" /Library/Printers/hp
+copy "$P/Library/Printers/PPDs/Contents/Resources" /Library/Printers/PPDs/Contents/Resources
+copy "$P/Library/Image Capture/Devices" "/Library/Image Capture/Devices"
+# CUPS's backend folder: every file there is a backend, so HP's Intel
+# program waits in $PREFIX/intel and the folder only gets hpv1-run.
+backends=()
+if [ -d "$P/usr/libexec/cups/backend" ]; then
+    for b in "$P"/usr/libexec/cups/backend/*; do
+        n=/usr/libexec/cups/backend/$(basename "$b")
+        mkdir -p "$PREFIX/intel/usr/libexec/cups/backend"
+        cp -p "$b" "$PREFIX/intel$n"
+        backends+=("$n")
+        echo "$n" >> "$new_list"
+    done
+fi
+chown -R root:wheel /Library/Printers/hp "$PREFIX/intel"
+chmod -R go-w /Library/Printers/hp "$PREFIX/intel"
+
+# 3. hpv1-run in front of each of HP's Intel-only programs (not in apps or plug-ins)
+is_intel_program() {    # a Mach-O program with Intel code and no Apple silicon code
+    local d
+    d=$(file -b "$1" 2>/dev/null) || return 1
+    case "$d" in *Mach-O*executable*) ;; *) return 1 ;; esac
+    case "$d" in *arm64*) return 1 ;; esac
+    case "$d" in *x86_64*|*i386*) return 0 ;; esac
+    return 1
+}
+wrapped=0
+wrap() {    # wrap PATH: HP's program goes to PATH.intel, hpv1-run takes its place
+    local f=$1
+    if [ -f "$f.intel" ] && [ ! -L "$f" ] && ! is_intel_program "$f"; then
+        :   # wrapped before; refresh hpv1-run below
+    else
+        mv -f "$f" "$f.intel"
+        echo "$f.intel" >> "$new_list"
+    fi
+    install -m "$(stat -f %Lp "$f.intel")" -o root -g wheel "$PREFIX/libexec/hpv1-run" "$f"
+    wrapped=$((wrapped + 1))
+}
+progs=()
+while IFS= read -r -d '' f; do
+    case "$f" in *.app/*|*.intel) continue ;; esac
+    if is_intel_program "$f" || [ -f "$f.intel" ]; then progs+=("$f"); fi
+done < <(find /Library/Printers/hp -type f -perm -u+x -print0)
+for f in "${progs[@]}"; do wrap "$f"; done
+for n in "${backends[@]}"; do
+    install -m "$(stat -f %Lp "$PREFIX/intel$n")" -o root -g wheel "$PREFIX/libexec/hpv1-run" "$n"
+    wrapped=$((wrapped + 1))
+done
+log "hpv1-run stands in front of $wrapped of HP's programs"
+
+# 4. remember what is HP's, for hpv1-uninstall (keep what earlier runs installed too)
+[ -f "$LIST" ] && cat "$LIST" >> "$new_list"
+sort -u "$new_list" > "$LIST"
+chmod 644 "$LIST"
+[ -f "$PREFIX/etc/engine" ] || echo auto > "$PREFIX/etc/engine"
+
+if [ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]; then
+    log "Rosetta is installed: HP's programs run translated by Rosetta"
+else
+    log "Rosetta is not installed: HP's printer programs run in hpv1-x86; HP Utility and the other HP apps need Rosetta"
+fi
+log "engine: $(cat "$PREFIX/etc/engine") (change it with: sudo $PREFIX/bin/hpv1-engine auto|rosetta|emulator)"

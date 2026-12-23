@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>HP's own printer drivers for Apple silicon (hpv1 @VERSION@)</title>
+    <welcome file="welcome.txt" mime-type="text/plain"/>
+    <options customize="never" require-scripts="true" hostArchitectures="arm64"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="15.0"/>
+        </allowed-os-versions>
+    </volume-check>
+    <domains enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="default"/>
+    </choices-outline>
+    <choice id="default" title="hpv1">
+        <pkg-ref id="hpv1.driver"/>
+    </choice>
+    <pkg-ref id="hpv1.driver" version="@VERSION@" onConclusion="none">hpv1-component.pkg</pkg-ref>
+</installer-gui-script>

@@ -1,0 +1,23 @@
+#!/bin/bash
+# hpv1-uninstall - remove HP's drivers that hpv1-setup installed, and hpv1.
+# Printer queues that use HP's printer files stop working; delete them in
+# System Settings > Printers & Scanners first, or add them again with
+# another driver.
+set -eu
+PREFIX=/Library/Printers/hpv1
+[ "$(id -u)" = 0 ] || { echo "run me with sudo" >&2; exit 1; }
+if [ -f "$PREFIX/etc/hp-files.txt" ]; then
+    while IFS= read -r f; do
+        case "$f" in
+            /Library/Printers/hp/*|/Library/Printers/PPDs/Contents/Resources/*|"/Library/Image Capture/Devices/"*|/usr/libexec/cups/backend/*) ;;
+            *) continue ;;      # only where hpv1-setup writes
+        esac
+        rm -f "$f" "$f.intel"
+    done < "$PREFIX/etc/hp-files.txt"
+fi
+# what is left of HP's folders (empty folders, the wrappers' copies)
+rm -rf /Library/Printers/hp
+find "/Library/Image Capture/Devices" -depth -type d -empty -delete 2>/dev/null || true
+rm -rf "$PREFIX"
+pkgutil --forget hpv1.driver > /dev/null 2>&1 || true
+echo "hpv1 and HP's drivers are removed"

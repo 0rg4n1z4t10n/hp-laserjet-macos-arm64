@@ -1,0 +1,20 @@
+#!/bin/bash
+# hpv1-engine - how HP's Intel programs run: show it, or change it.
+#   auto      Rosetta if it is installed, otherwise hpv1-x86 (the default)
+#   rosetta   Rosetta only
+#   emulator  hpv1-x86 only, even with Rosetta installed (to try it)
+# Usage: hpv1-engine                  show the current choice
+#        sudo hpv1-engine auto|rosetta|emulator
+set -eu
+F=/Library/Printers/hpv1/etc/engine
+if [ $# = 0 ]; then
+    cur=$(cat "$F" 2>/dev/null || echo auto)
+    echo "engine: $cur"
+    if [ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]; then echo "Rosetta: installed"; else echo "Rosetta: not installed"; fi
+    exit 0
+fi
+case "$1" in auto|rosetta|emulator) ;; *) echo "usage: sudo $0 auto|rosetta|emulator" >&2; exit 2 ;; esac
+[ "$(id -u)" = 0 ] || { echo "run me with sudo" >&2; exit 1; }
+echo "$1" > "$F"
+chmod 644 "$F"
+echo "engine: $1 (from the next print job on)"

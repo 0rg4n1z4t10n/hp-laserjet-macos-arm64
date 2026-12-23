@@ -1,0 +1,51 @@
+name: v1-pkg
+
+# The v1 installer: hpv1-x86 and hpv1-run in a package that installs HP's
+# own drivers from Apple's package.  Built and tested on Apple silicon with
+# macOS 15 and 26; the macOS 15 build is the one to download and install.
+on:
+  push:
+    branches: [v1, "claude/**"]
+    paths: [v1/**, .github/workflows/v1-pkg.yml, tests/listen.py, tests/testpage.pdf]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_NUMBER: ${{ github.run_number }}
+
+jobs:
+  pkg:
+    # Never run on a private copy (Actions minutes there are billed).
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    name: pkg (${{ matrix.os }})
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Unicorn
+        uses: actions/cache@v4
+        with:
+          path: build/v1-emu/unicorn
+          key: unicorn-2.1.4-fast3-x86-${{ matrix.os }}
+      - name: Build hpv1-x86 and hpv1-run
+        run: |
+          ./v1/emu/build.sh
+          cc -arch arm64 -O2 -Wall -Wextra -o build/hpv1-run v1/launcher/hpv1-run.c
+      - name: Build the installer
+        run: |
+          VERSION=$(cat v1/VERSION)-dev.$BUILD_NUMBER
+          ./v1/pkg/build-pkg.sh "$VERSION" build/v1-emu/hpv1-x86 build/hpv1-run
+      - name: Install, print through CUPS, uninstall
+        run: ./v1/pkg/pkg-ci.sh
+      - name: Upload installer
+        if: matrix.os == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hpv1-installer
+          path: dist/hpv1-*.pkg
