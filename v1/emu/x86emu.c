@@ -1189,6 +1189,8 @@ static void bridge_upcall(uint64_t *wlid, void **events, int *nevents)
         if (ch[i].filter != EVFILT_TIMER_ || !(ch[i].fflags & NOTE_MACHTIME_)) continue;
         ch[i].data = (int64_t)ns_to_ticks((uint64_t)ch[i].data);
         if (ch[i].fflags & NOTE_LEEWAY_) ch[i].ext[1] = ns_to_ticks(ch[i].ext[1]);
+        TRACE("  timer %d in ticks: %lld (now %llu ticks, Intel now %llu ns)\n", i, (long long)ch[i].data,
+              (unsigned long long)mach_absolute_time(), (unsigned long long)now_ns());
     }
     *nevents = m;
     gil_unlock();
