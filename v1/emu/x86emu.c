@@ -94,7 +94,11 @@ static void die(const char *fmt, ...)
 }
 
 static FILE *tracef;                    /* HPV1_X86_TRACE_FILE, or stderr */
-#define TRACE(...) do { if (trace) fprintf(tracef ? tracef : stderr, "hpv1-x86: " __VA_ARGS__); } while (0)
+/* (a trace file also names the thread on each line) */
+#define TRACE(...) do { if (trace) { if (tracef) fprintf(tracef, "hpv1-x86 [%x]: ", trace_thread()); \
+                                     else fputs("hpv1-x86: ", stderr);                               \
+                                     fprintf(tracef ? tracef : stderr, __VA_ARGS__); } } while (0)
+static unsigned trace_thread(void);
 
 /* ---------- pages ---------- */
 
@@ -275,6 +279,7 @@ struct tstate {
     struct tstate *next;
 };
 static __thread struct tstate *ts;
+static unsigned trace_thread(void) { return ts ? (unsigned)ts->port : 0; }
 static struct tstate *all_threads;
 static int nthreads = 1;
 #define uc (ts->uc_)
@@ -1154,6 +1159,14 @@ static void bridge_upcall(uint64_t *wlid, void **events, int *nevents)
     if (m < 0) m = 0;
     if (m > KQ_LIST_LEN) m = KQ_LIST_LEN;
     if (m) memmove(*events, (void *)(uintptr_t)ts->br_list, m * sizeof(struct kevent_qos_h));
+    /* changes handed back this way skip kevent_times: Mach-time timers to ticks here too
+       (a dispatch timer re-armed from a workloop thread would otherwise wait 41 times too long) */
+    struct kevent_qos_h *ch = (struct kevent_qos_h *)*events;
+    for (int i = 0; i < m; i++) {
+        if (ch[i].filter != EVFILT_TIMER_ || !(ch[i].fflags & NOTE_MACHTIME_)) continue;
+        ch[i].data = (int64_t)ns_to_ticks((uint64_t)ch[i].data);
+        if (ch[i].fflags & NOTE_LEEWAY_) ch[i].ext[1] = ns_to_ticks(ch[i].ext[1]);
+    }
     *nevents = m;
     gil_unlock();
 }

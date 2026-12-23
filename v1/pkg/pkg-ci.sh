@@ -74,8 +74,13 @@ queue() {   # queue NAME PPD ENGINE: print the test page, capture what the print
     if [ "$eng" = emulator ]; then
         local tf
         for tf in $(sudo find /private/var/spool/cups/tmp /tmp -maxdepth 1 -name 'hpv1-x86-*.trace' 2>/dev/null); do
-            echo "-- $(basename "$tf"): $(sudo wc -l < "$tf" | tr -d ' ') lines; the last ones:"
-            sudo tail -40 "$tf" | cut -c1-200
+            echo "-- $(basename "$tf"): $(sudo cat "$tf" | wc -l | tr -d ' ') lines; each thread's last calls:"
+            local th
+            for th in $(sudo cat "$tf" | sed -n 's/^hpv1-x86 \[\([0-9a-f]*\)\]: .*/\1/p' | sort -u); do
+                echo "   thread $th:"
+                sudo cat "$tf" | grep "^hpv1-x86 \[$th\]: " | tail -8 | cut -c1-200
+            done
+            echo "   the last lines:"; sudo tail -30 "$tf" | cut -c1-200
             sudo rm -f "$tf"
         done
     fi
