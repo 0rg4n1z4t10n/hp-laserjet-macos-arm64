@@ -217,9 +217,9 @@ static void owned_remove(uint64_t start, uint64_t end)
     for (size_t i = 0; i < nowned; i++) {
         struct range r = owned[i];
         if (r.end <= start || r.start >= end) continue;
-        if (r.start < start && r.end > end) {          /* split */
-            owned_add(end, r.end);
+        if (r.start < start && r.end > end) {          /* split: cut first, or the add merges back into it */
             owned[i].end = start;
+            owned_add(end, r.end);
             return;
         }
         if (r.start < start) owned[i].end = start;
