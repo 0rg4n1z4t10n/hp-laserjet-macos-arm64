@@ -1853,6 +1853,12 @@ static void hook_syscall(uc_engine *u, void *user)
             gil_lock();
             free(kcopy);
             r0 = hr.x0; r1 = hr.x1; err = hr.err;
+            /* gettimeofday's third argument gets mach_absolute_time (libdispatch reads its clock
+               this way, through mach_get_times): the kernel's ticks, Intel code's ns */
+            if (num == 116 && !err && a[2]) {
+                uint64_t *mt = (uint64_t *)(uintptr_t)a[2];
+                *mt = ticks_to_ns(*mt);
+            }
             if (kev && num != 363 && !err && (int64_t)r0 > 0 && a[3])      /* (plain kevent has no ext[]) */
                 note_kevent_ool((const uint8_t *)(uintptr_t)a[3], (int)r0, num == 369 ? 48 : 72, 8, num == 369 ? 32 : 40);
         }
