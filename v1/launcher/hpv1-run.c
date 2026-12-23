@@ -108,6 +108,15 @@ int main(int argc, char **argv)
     nargv[k++] = target;
     for (int i = 1; i < argc; i++) nargv[k++] = argv[i];
     nargv[k] = NULL;
+    /* PREFIX/etc/trace: every emulated program writes down its system calls (for bug reports) */
+    if (exists(PREFIX "/etc/trace")) {
+        char tf[PATH_MAX];
+        const char *tmp = getenv("TMPDIR");
+        snprintf(tf, sizeof tf, "%s/hpv1-x86-%s-%d.trace", tmp && *tmp ? tmp : "/tmp", self_name, (int)getpid());
+        setenv("HPV1_X86_TRACE", "1", 1);
+        setenv("HPV1_X86_TRACE_FILE", tf, 1);
+        fprintf(stderr, "DEBUG: hpv1-run: tracing to %s\n", tf);
+    }
     const char *emu = getenv("HPV1_EMULATOR");
     if (!emu || !*emu) emu = PREFIX "/libexec/hpv1-x86";
     execv(emu, nargv);

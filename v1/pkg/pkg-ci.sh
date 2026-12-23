@@ -44,7 +44,8 @@ ppd_for() {     # NickName text -> HP's installed printer file
     local f
     for f in /Library/Printers/PPDs/Contents/Resources/*.gz; do
         case "$(basename "$f")" in hpjbig-*) continue ;; esac
-        if gzip -dc "$f" 2>/dev/null | LC_ALL=C grep -a -q -F "$1"; then echo "$f"; return; fi
+        gzip -dc "$f" > "$B/cand.ppd" 2>/dev/null || continue      # (grep -q in a pipe would break gzip's pipe)
+        if LC_ALL=C grep -a -q -F "$1" "$B/cand.ppd"; then echo "$f"; return; fi
     done
 }
 port=9400
@@ -68,12 +69,21 @@ queue() {   # queue NAME PPD ENGINE: print the test page, capture what the print
     sleep 2; kill $lpid 2>/dev/null; wait $lpid 2>/dev/null
     local note=""; [ "$left" != 0 ] && note=", job still waiting for the printer"
     echo "$name ($eng): $(wc -c < "$cap" | tr -d ' ') bytes in $((SECONDS - t0)) s$note"
-    sudo grep -F "[Job $job]" /var/log/cups/error_log 2>/dev/null | grep -E "hpv1|ERROR|crash|signal|PID" \
-        | sed -E 's/^[A-Z] \[[^]]*\] \[Job [0-9]+\] //' | cut -c1-180 | head -12
+    sudo grep -F "[Job $job]" /var/log/cups/error_log 2>/dev/null | grep -E "hpv1|ERROR|crash|signal|PID|thread 0x|lock holder" \
+        | grep -v "hpv1-x86: [a-z_0-9]*(" | sed -E 's/^[A-Z] \[[^]]*\] \[Job [0-9]+\] //' | cut -c1-200 | head -30
+    if [ "$eng" = emulator ]; then
+        local tf
+        for tf in $(sudo find /private/var/spool/cups/tmp /tmp -maxdepth 1 -name 'hpv1-x86-*.trace' 2>/dev/null); do
+            echo "-- $(basename "$tf"): $(sudo wc -l < "$tf" | tr -d ' ') lines; the last ones:"
+            sudo tail -40 "$tf" | cut -c1-200
+            sudo rm -f "$tf"
+        done
+    fi
     sudo lpadmin -x "$q"
     port=$((port + 1))
 }
 sudo cupsctl --debug-logging || true
+sudo touch "$PREFIX/etc/trace"      # the emulated filters write down their system calls
 while IFS=$'\t' read -r name nick; do
     ppd=$(ppd_for "$nick")
     [ -n "$ppd" ] || { fail "$name: no HP printer file"; continue; }
@@ -88,6 +98,7 @@ P1102w	NickName: "HP LaserJet Professional P1100w
 P1005	NickName: "HP LaserJet P1005,
 KINDS
 echo auto | sudo tee "$PREFIX/etc/engine" > /dev/null
+sudo rm -f "$PREFIX/etc/trace"
 
 # Installing again (an upgrade) keeps everything wrapped once
 sudo "$PREFIX/bin/hpv1-setup" --quiet 2>&1 | tail -3

@@ -93,7 +93,8 @@ static void die(const char *fmt, ...)
     exit(127);
 }
 
-#define TRACE(...) do { if (trace) fprintf(stderr, "hpv1-x86: " __VA_ARGS__); } while (0)
+static FILE *tracef;                    /* HPV1_X86_TRACE_FILE, or stderr */
+#define TRACE(...) do { if (trace) fprintf(tracef ? tracef : stderr, "hpv1-x86: " __VA_ARGS__); } while (0)
 
 /* ---------- pages ---------- */
 
@@ -1979,6 +1980,10 @@ int main(int argc, char **argv)
         else break;
     }
     if (getenv("HPV1_X86_TRACE")) trace = 1;
+    if (trace && getenv("HPV1_X86_TRACE_FILE")) {
+        tracef = fopen(getenv("HPV1_X86_TRACE_FILE"), "a");
+        if (tracef) setvbuf(tracef, NULL, _IOLBF, 0);
+    }
     if (getenv("HPV1_X86_STATS")) { stats = 1; st.t0 = stat_ns(); }
     if (argi >= argc) {
         fprintf(stderr, "usage: hpv1-x86 [-t] [--argv0 NAME] PROGRAM [ARG...]\n");
