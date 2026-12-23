@@ -1493,11 +1493,21 @@ static void hook_syscall(uc_engine *u, void *user)
         }
         case 12:                                /* mach_vm_deallocate */
             if (a[0] == mach_task_self() && !may_replace(a[1], a[1] + a[2])) { r0 = KERN_INVALID_ADDRESS; break; }
-            r0 = host_call(-num, a).x0;
-            if (r0 == KERN_SUCCESS && a[0] == mach_task_self()) {
-                owned_remove(UP(a[1], HPAGE), DOWN(a[1] + a[2], HPAGE));
-                uc_forget(a[1], a[1] + a[2]);
+            if (a[0] == mach_task_self() && a[2]) {
+                /* only the whole 16 KB pages inside: the rest of a page it shares with memory still
+                   in use (4 KB Intel pages) stays, just no longer the program's */
+                uint64_t lo = UP(a[1], HPAGE), hi = DOWN(a[1] + a[2], HPAGE), b2[8];
+                memcpy(b2, a, sizeof b2);
+                b2[1] = lo; b2[2] = hi > lo ? hi - lo : 0;
+                r0 = hi > lo ? host_call(-num, b2).x0 : KERN_SUCCESS;
+                if (r0 == KERN_SUCCESS) {
+                    owned_remove(lo, hi);
+                    gprot_set(DOWN(a[1], GPAGE), UP(a[1] + a[2], GPAGE) - DOWN(a[1], GPAGE), 0);
+                    uc_forget(a[1], a[1] + a[2]);
+                }
+                break;
             }
+            r0 = host_call(-num, a).x0;
             break;
         case 14:                                /* mach_vm_protect(task, addr, size, set_max, prot) */
             if (a[0] == mach_task_self() && !a[3]) {
@@ -1734,8 +1744,12 @@ static void hook_syscall(uc_engine *u, void *user)
         }
         case 361:                               /* bsdthread_terminate(stack, size, port, semaphore) */
             if (a[1] && may_replace(a[0], a[0] + a[1])) {
-                mach_vm_deallocate(mach_task_self(), a[0], a[1]);
-                owned_remove(UP(a[0], HPAGE), DOWN(a[0] + a[1], HPAGE));
+                /* only whole 16 KB pages: the 4 KB page after a joinable thread's stack holds its
+                   pthread structure, which pthread_join still reads (freeing the page it shares
+                   with the stack's end crashed every join) */
+                uint64_t lo = UP(a[0], HPAGE), hi = DOWN(a[0] + a[1], HPAGE);
+                if (hi > lo) mach_vm_deallocate(mach_task_self(), lo, hi - lo);
+                owned_remove(lo, hi);
                 gprot_set(a[0], a[1], 0);
                 uc_forget(a[0], a[0] + a[1]);
             }
