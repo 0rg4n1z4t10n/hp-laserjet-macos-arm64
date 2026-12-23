@@ -88,6 +88,31 @@ one more year, and needs a plan for after.
    modules** are Intel apps and plug-ins: they work under Rosetta until it
    goes.  v0's Printer Utility already covers the P1100 and M1130 families.
 
+## The installer (built)
+
+`hpv1-VERSION.pkg` (built and tested by `.github/workflows/v1-pkg.yml`)
+installs `/Library/Printers/hpv1`: the emulator `libexec/hpv1-x86`, the
+launcher `libexec/hpv1-run`, and `bin/hpv1-setup`, `bin/hpv1-engine`,
+`bin/hpv1-uninstall`.  Its postinstall runs `hpv1-setup`, which:
+
+- downloads Apple's HP Printer Drivers 5.1.1 from Apple and refuses it
+  unless Apple signed it;
+- copies HP's files where Apple's package put them (`/Library/Printers/hp`,
+  HP's printer files, the Image Capture modules, the fax backend), not the
+  kernel extension, and lists them in `etc/hp-files.txt` for uninstalling;
+- puts `hpv1-run` in front of each of HP's Intel-only programs outside apps
+  (47 of them): HP's program becomes `NAME.intel` beside it (or, for CUPS's
+  backend folder, where every file is a backend, moves to
+  `/Library/Printers/hpv1/intel/usr/libexec/cups/backend`).  Printer files
+  and queues keep their paths.
+
+`hpv1-run` execs HP's program, which the kernel hands to Rosetta; when the
+kernel refuses it as an unknown CPU type (no Rosetta), it runs it in
+`hpv1-x86`, passing CUPS's argv[0] (the queue name) on.
+`etc/engine` (`sudo hpv1-engine auto|rosetta|emulator`) can force either;
+`etc/trace` makes emulated programs write down their system calls in
+CUPS's temporary folder.
+
 ## Emulation (no Rosetta)
 
 Pedro's decision (2026-12-14): build an emulator, the way Rosetta does it.
@@ -126,8 +151,13 @@ macOS program:
   of the workloop bookkeeping, as it does for Rosetta.
 - **Crashes:** when the Intel code crashes, `hpv1-x86` ends with the same
   signal, so CUPS sees a crashed filter as it would on an Intel Mac.
-- **Not yet:** starting other programs and delivering signals to the Intel
-  code.  These come as HP's programs need them.
+- **Signals:** a signal the Intel program handles is caught on the Mac's
+  side and delivered before that thread's next Intel instruction, with the
+  frame the kernel would build; `sigreturn` puts the registers back, and an
+  interrupted call starts again when the handler asked for `SA_RESTART`.
+- **Other programs:** `fork` uses the Mac's `fork()`; `execve` and
+  `posix_spawn` go to the kernel, and an Intel-only program that the kernel
+  refuses (no Rosetta) starts in `hpv1-x86`.
 - **After macOS 27:** if Apple stops shipping the Intel library cache, the
   next step is thunks (Intel calls into native arm64 libraries, as box64 and
   FEX do), starting with the few libraries HP's filters use.
