@@ -24,7 +24,7 @@ jobs:
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 100
     name: pkg (${{ matrix.os }})
     steps:
       - uses: actions/checkout@v4

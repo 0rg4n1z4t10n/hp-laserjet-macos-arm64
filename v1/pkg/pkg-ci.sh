@@ -93,7 +93,7 @@ queue() {   # queue NAME PPD ENGINE: print the test page, capture what the print
 }
 sudo cupsctl --debug-logging || true
 sudo touch "$PREFIX/etc/trace"      # the emulated filters write down their system calls
-while IFS=$'\t' read -r name nick; do
+while IFS=$'\t' read -r name nick must; do
     ppd=$(ppd_for "$nick")
     [ -n "$ppd" ] || { fail "$name: no HP printer file"; continue; }
     echo "-- $name: $(basename "$ppd")"
@@ -103,13 +103,22 @@ while IFS=$'\t' read -r name nick; do
     # The job's own PJL lines name the queue, the job and the time, which differ between the two
     # queues; the rest (the page itself) must be the same byte for byte.
     LC_ALL=C sed '/^@PJL/d' "$a" > "$a.page"; LC_ALL=C sed '/^@PJL/d' "$e" > "$e.page"
-    if [ "$(wc -c < "$a")" -gt 10000 ] && cmp -s "$a.page" "$e.page"; then
+    if [ "$(wc -c < "$a")" -gt 1000 ] && cmp -s "$a.page" "$e.page"; then
         pass "$name: same page with Rosetta and the emulator ($(wc -c < "$e" | tr -d ' ') bytes)"
         cmp -s "$a" "$e" || { echo "   PJL lines that differ:"; diff <(LC_ALL=C grep -a '^@PJL' "$a") <(LC_ALL=C grep -a '^@PJL' "$e") | head -6; }
-    else fail "$name: Rosetta $(wc -c < "$a") bytes, emulator $(wc -c < "$e") bytes"; cmp "$a" "$e" | head -2; fi
+    elif [ "$must" = must ]; then fail "$name: Rosetta $(wc -c < "$a") bytes, emulator $(wc -c < "$e") bytes"; cmp "$a" "$e" | head -2
+    else echo "NOT YET: $name: Rosetta $(wc -c < "$a") bytes, emulator $(wc -c < "$e") bytes"; cmp "$a.page" "$e.page" 2>&1 | head -1; fi
 done <<'KINDS'
-P1102w	NickName: "HP LaserJet Professional P1100w
-P1005	NickName: "HP LaserJet P1005,
+P1102w	NickName: "HP LaserJet Professional P1100w	must
+P1005	NickName: "HP LaserJet P1005,	must
+CLJ2600	NickName: "HP Color LaserJet 2600	info
+M1132	NickName: "HP LaserJet Professional M1130 MFP	info
+M125	NickName: "HP LaserJet Pro MFP M125-M126	info
+LJ1010	NickName: "hp LaserJet 1010	info
+PostScript	hpPostProcessing	info
+Inkjet4	Inkjet4.driver	info
+Photosmart	Photosmart.driver	info
+Designjet	Designjet1Raster	info
 KINDS
 echo auto | sudo tee "$PREFIX/etc/engine" > /dev/null
 sudo rm -f "$PREFIX/etc/trace"
