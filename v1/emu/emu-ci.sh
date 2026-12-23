@@ -264,8 +264,10 @@ if [ -n "${HP_DMG:-}" ]; then
                     echo "-- $name: system calls that failed (by call):"
                     grep -E '^hpv1-x86: [a-z_0-9]+\(.*\) = (-|err)' "$tl" | sed -E 's/^hpv1-x86: ([a-z_0-9]+)\(.*\) = (.*)/\1 \2/' \
                         | sort | uniq -c | sort -rn | head -15
+                    echo "-- $name: calls refused for permission (EACCES, EPERM), with their paths:"
+                    grep -aE 'error 0x(d|1)$' "$tl" | grep -a '"' | sort | uniq -c | sort -rn | head -10
                     echo "-- $name: the last calls:"
-                    grep '^hpv1-x86: ' "$tl" | grep -v 'bad memory access\|^hpv1-x86: the Intel' | tail -40
+                    grep -a '^hpv1-x86: ' "$tl" | grep -av 'bad memory access\|^hpv1-x86: the Intel' | tail -40
                 fi
             fi
         done <<'KINDS'
