@@ -650,12 +650,10 @@ static void make_commpage(void)
     if (posix_memalign((void **)&commpage, HPAGE, HPAGE)) die("out of memory");
     memset(commpage, 0, HPAGE);
     memcpy(commpage, "commpage 64-bit", 16);
-    int ncpu = 1;
-    size_t sz = sizeof ncpu;
-    sysctlbyname("hw.logicalcpu", &ncpu, &sz, NULL, 0);
-    if (ncpu > 255) ncpu = 255;
+    int ncpu = emu_ncpu;
+    size_t sz;
     uint64_t caps = 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 |
-                    ((uint64_t)ncpu << 16);
+                    ((uint64_t)ncpu << 16) | (ncpu == 1 ? 0x8000 : 0);     /* kUP: spin locks yield at once */
     *(uint64_t *)(commpage + 0x010) = caps;
     *(uint16_t *)(commpage + 0x01e) = 14;
     *(uint32_t *)(commpage + 0x020) = (uint32_t)caps;
@@ -1229,7 +1227,16 @@ static bool str_eq(uint64_t gaddr, const char *s) { return gaddr && strcmp((cons
 
 /* sysctl values an Intel Mac would give; NULL value: "not found" */
 struct fake_sysctl { const char *name; int type; int64_t ival; const char *sval; };
+/* CPUs the Intel code is told about: one by default.  Only one Intel thread runs at a time (the
+   lock), so more would only add threads that wait for each other; HPV1_X86_NCPU changes it. */
+static int emu_ncpu = 1;
 static const struct fake_sysctl FAKE[] = {
+    { "hw.ncpu", 'n', 0, NULL },
+    { "hw.activecpu", 'n', 0, NULL },
+    { "hw.logicalcpu", 'n', 0, NULL },
+    { "hw.logicalcpu_max", 'n', 0, NULL },
+    { "hw.physicalcpu", 'n', 0, NULL },
+    { "hw.physicalcpu_max", 'n', 0, NULL },
     { "hw.cputype", 'i', 0x01000007, NULL },
     { "hw.cpusubtype", 'i', 3, NULL },
     { "hw.cpufamily", 'i', 0x6b5a4cd2, NULL },
@@ -1277,6 +1284,8 @@ static int fake_lookup_mib(const int *mib, unsigned len)
     if (len == 1 && mib[0] >= FAKE_OID && mib[0] < FAKE_OID + (int)NFAKE) return mib[0] - FAKE_OID;
     if (len == 2 && mib[0] == CTL_HW && (mib[1] == HW_MACHINE || mib[1] == HW_MACHINE_ARCH)) return fake_find("hw.machine");
     if (len == 2 && mib[0] == CTL_HW && mib[1] == HW_PAGESIZE) return fake_find("hw.pagesize");
+    if (len == 2 && mib[0] == CTL_HW && mib[1] == HW_NCPU) return fake_find("hw.ncpu");
+    if (len == 2 && mib[0] == CTL_HW && mib[1] == HW_AVAILCPU) return fake_find("hw.activecpu");
     for (int i = 0; i < noidmap; i++)
         if (oidmap[i].len == len && memcmp(oidmap[i].oid, mib, len * sizeof(int)) == 0) return oidmap[i].fake;
     return -1;
@@ -1293,6 +1302,7 @@ static int fake_answer(int i, uint64_t oldp, uint64_t oldlenp)
     size_t n;
     if (f->type == 's') { src = f->sval; n = strlen(f->sval) + 1; }
     else if (f->type == 'q') { v.q = f->ival; src = &v.q; n = 8; }
+    else if (f->type == 'n') { v.i = emu_ncpu; src = &v.i; n = 4; }
     else { v.i = (int32_t)f->ival; src = &v.i; n = 4; }
     if (!oldp) { *lenp = n; return 0; }
     if (f->type == 'q' && *lenp == 4) { v.i = (int32_t)f->ival; src = &v.i; n = 4; }
@@ -2003,6 +2013,14 @@ int main(int argc, char **argv)
         return 2;
     }
     HPAGE = (uint64_t)getpagesize();
+    if (getenv("HPV1_X86_NCPU")) {
+        emu_ncpu = atoi(getenv("HPV1_X86_NCPU"));
+        int host = 1;
+        size_t hs = sizeof host;
+        sysctlbyname("hw.logicalcpu", &host, &hs, NULL, 0);
+        if (emu_ncpu < 1 || emu_ncpu > host) emu_ncpu = host;
+        if (emu_ncpu > 255) emu_ncpu = 255;
+    }
     char *exe = guest_exe;
     if (!realpath(argv[argi], exe)) die("%s: %s", argv[argi], strerror(errno));
 
