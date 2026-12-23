@@ -648,6 +648,7 @@ static struct image load_image(const char *path, bool main_exe)
 
 /* ---------- the commpage ---------- */
 
+static uint64_t ticks_to_ns(uint64_t t);
 static void make_commpage(void)
 {
     if (posix_memalign((void **)&commpage, HPAGE, HPAGE)) die("out of memory");
@@ -679,6 +680,10 @@ static void make_commpage(void)
     *(uint32_t *)(commpage + 0x05c) = 1;
     *(uint64_t *)(commpage + 0x060) = 0;
     *(uint32_t *)(commpage + 0x068) = 1;
+    /* mach_continuous_time() = mach_absolute_time() + this (in Intel Mach time, ns): the Mac's own
+       offset, so a NOTE_MACH_CONTINUOUS_TIME timer deadline means the same to the kernel (left at
+       0 it was in the past by the time asleep, and dispatch timers fired over and over) */
+    *(uint64_t *)(commpage + 0x0c0) = ticks_to_ns(mach_continuous_time() - mach_absolute_time());
     /* gettimeofday's commpage data stays 0: libc then asks the kernel */
     uc_err err = uc_mem_map_ptr(uc, COMMPAGE, HPAGE, UC_PROT_READ | UC_PROT_EXEC, commpage);
     if (err) die("cannot map the commpage: %s", uc_strerror(err));
