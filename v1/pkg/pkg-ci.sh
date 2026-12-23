@@ -100,7 +100,12 @@ while IFS=$'\t' read -r name nick; do
     queue "$name" "$ppd" auto
     queue "$name" "$ppd" emulator
     a=$B/$name-auto.cap; e=$B/$name-emulator.cap
-    if [ "$(wc -c < "$a")" -gt 10000 ] && cmp -s "$a" "$e"; then pass "$name: same bytes with Rosetta and the emulator"
+    # The job's own PJL lines name the queue, the job and the time, which differ between the two
+    # queues; the rest (the page itself) must be the same byte for byte.
+    LC_ALL=C sed '/^@PJL/d' "$a" > "$a.page"; LC_ALL=C sed '/^@PJL/d' "$e" > "$e.page"
+    if [ "$(wc -c < "$a")" -gt 10000 ] && cmp -s "$a.page" "$e.page"; then
+        pass "$name: same page with Rosetta and the emulator ($(wc -c < "$e" | tr -d ' ') bytes)"
+        cmp -s "$a" "$e" || { echo "   PJL lines that differ:"; diff <(LC_ALL=C grep -a '^@PJL' "$a") <(LC_ALL=C grep -a '^@PJL' "$e") | head -6; }
     else fail "$name: Rosetta $(wc -c < "$a") bytes, emulator $(wc -c < "$e") bytes"; cmp "$a" "$e" | head -2; fi
 done <<'KINDS'
 P1102w	NickName: "HP LaserJet Professional P1100w
