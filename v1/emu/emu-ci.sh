@@ -13,6 +13,7 @@ cc -arch x86_64 -O1 -o "$B/hello" v1/emu/tests/hello.c || exit 1
 cc -arch x86_64 -O1 -fobjc-arc -framework Foundation -o "$B/hello-objc" v1/emu/tests/hello.m || exit 1
 cc -arch x86_64 -O1 -o "$B/signals" v1/emu/tests/signals.c || exit 1
 cc -arch x86_64 -O1 -o "$B/spawn" v1/emu/tests/spawn.c || exit 1
+cc -arch x86_64 -O1 -o "$B/threads" v1/emu/tests/threads.c || exit 1
 
 FAILS=0
 # macOS has no timeout(1); an alarm set before exec survives it and kills the program.
@@ -46,6 +47,10 @@ run hello 300 "$B/hello" one two; rc=$?
 [ $rc = 3 ] && grep -q "hello from Intel code" "$B/hello.out" && echo "PASS: hello" || { echo "FAIL: hello ($rc)"; FAILS=$((FAILS+1)); }
 run hello-objc 300 "$B/hello-objc"; rc=$?
 [ $rc = 0 ] && grep -q "item 0" "$B/hello-objc.out" && echo "PASS: hello-objc" || { echo "FAIL: hello-objc ($rc)"; FAILS=$((FAILS+1)); }
+limit 60 arch -x86_64 "$B/threads" > "$B/threads-rosetta.txt" 2>&1
+run threads 120 "$B/threads"; rc=$?
+[ $rc = 0 ] && cmp -s "$B/threads.out" "$B/threads-rosetta.txt" && echo "PASS: threads same as Rosetta" \
+    || { echo "FAIL: threads ($rc)"; diff "$B/threads-rosetta.txt" "$B/threads.out"; FAILS=$((FAILS+1)); }
 limit 60 arch -x86_64 "$B/signals" > "$B/signals-rosetta.txt" 2>&1; echo "signals under Rosetta:"; cat "$B/signals-rosetta.txt"
 run signals 120 "$B/signals"; rc=$?
 [ $rc = 0 ] && cmp -s "$B/signals.out" "$B/signals-rosetta.txt" && echo "PASS: signals same as Rosetta" \
