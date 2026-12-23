@@ -266,6 +266,11 @@ struct tstate {
     uint64_t wq_self, wq_stack; bool bridged, br_done; uint64_t br_list, br_n;
     volatile long last_sc; volatile uint64_t last_a0, last_a1, last_rip; volatile bool in_host;             /* a pool thread's pthread and stack bottom */
     mach_port_t port;
+    volatile uint32_t sigpend;          /* signals for this thread's Intel handlers, not yet delivered */
+    struct { uint64_t uctx; uc_context *ctx; uint32_t mask; } sigframes[16];
+    int nsigframes;
+    uc_context *sigreturn_to;           /* set by sigreturn: the context to go back to */
+    pthread_t pth;
     struct tstate *next;
 };
 static __thread struct tstate *ts;
@@ -819,6 +824,9 @@ static void gil_unlock(void)
 static void *watchdog(void *arg)
 {
     (void)arg;
+    sigset_t all;                       /* signals are for the threads that run Intel code */
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, NULL);
     for (;;) {
         usleep(5000);
         pthread_mutex_lock(&gil_m);
@@ -880,6 +888,10 @@ static struct { uint64_t threadstart, wqthread, pthsize; uint32_t tsd_offset, mt
 
 struct sig { uint64_t handler, tramp, mask, flags; };
 static struct sig sigs[32];
+static struct { int code, pid, uid; uint64_t addr; } siginfo_last[32];
+static struct tstate *main_ts;
+static void on_guest_signal(int s, siginfo_t *si, void *ctx);
+static void set_host_signal(int s);
 static char guest_exe[PATH_MAX];       /* the Intel program, as the kernel would name it */
 
 static void run_guest(uint64_t pc);
@@ -1519,14 +1531,25 @@ static void hook_syscall(uc_engine *u, void *user)
                 sigs[s].tramp = n[1];
                 sigs[s].mask = *(uint32_t *)(n + 2);
                 sigs[s].flags = *((uint32_t *)(n + 2) + 1);
-                /* Intel handlers don't run yet, but what the program ignores is ignored for real:
-                   a filter that ignores SIGPIPE must not die when the backend goes away. A
-                   handler for SIGPIPE means the same thing to us: write() then returns EPIPE. */
-                if (s != SIGKILL && s != SIGSTOP) {
-                    if (n[0] == 1 || (s == SIGPIPE && n[0] > 1)) signal(s, SIG_IGN);
-                    else if (n[0] == 0) signal(s, s == SIGTERM || s == SIGALRM ? on_alarm : SIG_DFL);
-                }
+                /* What the program ignores is ignored for real; a signal it handles runs its
+                   Intel handler (see deliver_signals).  A handler for SIGPIPE means the same as
+                   ignoring it to us: write() then returns EPIPE. */
+                if (s != SIGKILL && s != SIGSTOP) set_host_signal(s);
             }
+            break;
+        }
+        case 184: {                             /* sigreturn: back from an Intel signal handler */
+            int i = ts->nsigframes - 1;
+            while (i >= 0 && ts->sigframes[i].uctx != a[0]) i--;
+            if (a[0] == 0 || i < 0) break;      /* (libc's longjmp calls it with no context) */
+            uint32_t mask = *(uint32_t *)(uintptr_t)(a[0] + 4);      /* ucontext: uc_sigmask */
+            pthread_sigmask(SIG_SETMASK, (sigset_t *)&mask, NULL);
+            for (int j = i + 1; j < ts->nsigframes; j++) uc_context_free(ts->sigframes[j].ctx);
+            ts->sigreturn_to = ts->sigframes[i].ctx;
+            ts->nsigframes = i;
+            TRACE("sigreturn(%#llx)\n", (unsigned long long)a[0]);
+            keep_regs = true;
+            uc_emu_stop(u);                     /* run_guest puts the saved registers back */
             break;
         }
         case 53:                                /* sigaltstack */
@@ -1715,6 +1738,22 @@ static void hook_syscall(uc_engine *u, void *user)
         err = true; r0 = ENOSYS;
     }
     (void)str_eq;
+    if (ts->sigpend && !keep_regs) {
+        /* a signal came: run its handler before the next Intel instruction.  A call the
+           signal interrupted starts again afterwards if every pending handler asked for
+           SA_RESTART, as the kernel would do. */
+        bool restart = cls == SC_UNIX && err && r0 == EINTR;
+        for (int sg = 1; sg < 32 && restart; sg++)
+            if ((ts->sigpend & (1u << sg)) && !(sigs[sg].flags & SA_RESTART)) restart = false;
+        if (restart) {
+            uint64_t rip;
+            uc_reg_read(u, UC_X86_REG_RIP, &rip);
+            rip -= 2;                           /* the syscall instruction again, rax as it was */
+            uc_reg_write(u, UC_X86_REG_RIP, &rip);
+            keep_regs = true;
+        }
+        uc_emu_stop(u);
+    }
     if (keep_regs) return;
 
     uint64_t rflags;
@@ -1828,7 +1867,7 @@ static void dump_state(const char *why)
 static void on_alarm(int sig)
 {
     char b[256];
-    int n = snprintf(b, sizeof b, "hpv1-x86: timed out (signal %d); threads:\n", sig);
+    int n = snprintf(b, sizeof b, "hpv1-x86: %s (signal %d); threads:\n", sig == SIGTERM ? "stopped" : "timed out", sig);
     write(2, b, (size_t)n);
     for (struct tstate *t = all_threads; t; t = t->next) {
         n = snprintf(b, sizeof b, "  thread %#x%s%s: %s %s %ld (%#llx, %#llx) from %#llx\n", t->port,
@@ -1841,6 +1880,12 @@ static void on_alarm(int sig)
     n = snprintf(b, sizeof b, "  lock holder %p, waiting %d\n", (void *)gil_holder, (int)gil_waiting);
     write(2, b, (size_t)n);
     print_stats();
+    if (sig == SIGTERM) {               /* cancelled (CUPS stops a job's filters so): end as a program would */
+        signal(SIGTERM, SIG_DFL);
+        sigset_t one; sigemptyset(&one); sigaddset(&one, SIGTERM);
+        pthread_sigmask(SIG_UNBLOCK, &one, NULL);
+        raise(SIGTERM);
+    }
     _exit(142);
 }
 
@@ -1865,6 +1910,8 @@ int main(int argc, char **argv)
 
     ts = calloc(1, sizeof *ts);
     ts->port = mach_thread_self();
+    ts->pth = pthread_self();
+    main_ts = ts;
     signal(SIGALRM, on_alarm);
     signal(SIGTERM, on_alarm);
     bridge_init();
@@ -1936,6 +1983,119 @@ int main(int argc, char **argv)
     return 126;
 }
 
+/* How the Mac treats signal s, from what the Intel program asked for. */
+static void set_host_signal(int s)
+{
+    uint64_t h = sigs[s].handler;
+    if (s == SIGKILL || s == SIGSTOP) return;
+    if (h == 1 || (s == SIGPIPE && h > 1)) { signal(s, SIG_IGN); return; }
+    if (h == 0) { signal(s, s == SIGTERM || s == SIGALRM ? on_alarm : SIG_DFL); return; }
+    /* faults in Intel code are the emulator's to report; a host fault is our own bug */
+    if (s == SIGSEGV || s == SIGBUS || s == SIGILL || s == SIGFPE || s == SIGTRAP || s == SIGSYS) return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_guest_signal;
+    sa.sa_flags = SA_SIGINFO;           /* never SA_RESTART: hook_syscall restarts calls itself */
+    sigfillset(&sa.sa_mask);
+    sigaction(s, &sa, NULL);
+}
+
+/* A signal for an Intel handler: note it for a thread that will run Intel code soon. */
+static void on_guest_signal(int s, siginfo_t *si, void *ctx)
+{
+    (void)ctx;
+    struct tstate *t = ts;
+    if (si) {
+        siginfo_last[s].code = si->si_code; siginfo_last[s].pid = si->si_pid;
+        siginfo_last[s].uid = (int)si->si_uid; siginfo_last[s].addr = (uint64_t)(uintptr_t)si->si_addr;
+    }
+    bool soon = t && (t->running_ || (t->in_host && t->last_sc != 0));
+    if (!soon && main_ts && t != main_ts) {
+        pthread_kill(main_ts->pth, s);  /* an idle thread caught it: the main thread takes it */
+        return;
+    }
+    if (!t) return;
+    __atomic_or_fetch(&t->sigpend, 1u << s, __ATOMIC_SEQ_CST);
+    if (t->running_) uc_emu_stop(t->uc_);
+}
+
+/* Run the Intel handlers of this thread's pending signals: build the frame the kernel would
+   (siginfo, ucontext, mcontext on the Intel stack) and enter the program's trampoline, which
+   calls the handler and then sigreturn (hook_syscall). */
+static void deliver_signals(uint64_t *pc)
+{
+    uint32_t p = __atomic_exchange_n(&ts->sigpend, 0, __ATOMIC_SEQ_CST);
+    for (int s = 31; s >= 1; s--) {
+        if (!(p & (1u << s))) continue;
+        struct sig *g = &sigs[s];
+        if (g->handler == 1) continue;
+        if (g->handler == 0 || !g->tramp) {     /* the default now: what the Mac does by default */
+            signal(s, SIG_DFL);
+            sigset_t one; sigemptyset(&one); sigaddset(&one, s);
+            pthread_sigmask(SIG_UNBLOCK, &one, NULL);
+            raise(s);
+            continue;
+        }
+        if (ts->nsigframes == 16) {             /* handlers that never returned (longjmp) */
+            uc_context_free(ts->sigframes[0].ctx);
+            memmove(&ts->sigframes[0], &ts->sigframes[1], 15 * sizeof ts->sigframes[0]);
+            ts->nsigframes--;
+        }
+        uc_context *ctx = NULL;
+        if (uc_context_alloc(uc, &ctx) != UC_ERR_OK) die("no memory for a signal");
+        uc_reg_write(uc, UC_X86_REG_RIP, pc);
+        uc_context_save(uc, ctx);
+
+        static const int regs[] = { UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+            UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RBP, UC_X86_REG_RSP, UC_X86_REG_R8, UC_X86_REG_R9,
+            UC_X86_REG_R10, UC_X86_REG_R11, UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14, UC_X86_REG_R15,
+            UC_X86_REG_RIP, UC_X86_REG_RFLAGS };
+        uint64_t ss[21] = { 0 };
+        for (int i = 0; i < 18; i++) uc_reg_read(uc, regs[i], &ss[i]);
+        ss[18] = 0x2b;                          /* cs, as the kernel reports it */
+        uint64_t sp = ss[7] - 128;              /* below the red zone */
+        sp &= ~15ULL;
+        sp -= 712; uint64_t mctx = sp;          /* __darwin_mcontext64: es (16), ss (168), fs (524) */
+        sp -= 56;  uint64_t uctx = sp;          /* __darwin_ucontext */
+        sp -= 104; uint64_t sinfo = sp;         /* __siginfo */
+        sp &= ~15ULL;
+        sp -= 8;                                /* a return address, as after a call */
+        memset((void *)(uintptr_t)xl(sp), 0, (size_t)(ss[7] - 128 - sp));
+        memcpy((void *)(uintptr_t)xl(mctx + 16), ss, sizeof ss);
+        uint32_t old = 0;
+        pthread_sigmask(SIG_BLOCK, NULL, (sigset_t *)&old);
+        uint8_t *u8 = (uint8_t *)(uintptr_t)xl(uctx);
+        *(uint32_t *)(u8 + 4) = old;            /* uc_sigmask */
+        *(uint32_t *)(u8 + 24) = SS_DISABLE;    /* uc_stack.ss_flags */
+        *(uint64_t *)(u8 + 40) = 712;           /* uc_mcsize */
+        *(uint64_t *)(u8 + 48) = mctx;          /* uc_mcontext */
+        int32_t *si = (int32_t *)(uintptr_t)xl(sinfo);
+        si[0] = s; si[2] = siginfo_last[s].code; si[3] = siginfo_last[s].pid; si[4] = siginfo_last[s].uid;
+        *(uint64_t *)(si + 6) = siginfo_last[s].addr;
+
+        uint32_t blk = old | (uint32_t)g->mask | ((g->flags & SA_NODEFER) ? 0 : 1u << (s - 1));
+        pthread_sigmask(SIG_SETMASK, (sigset_t *)&blk, NULL);
+        ts->sigframes[ts->nsigframes].uctx = uctx;
+        ts->sigframes[ts->nsigframes].ctx = ctx;
+        ts->sigframes[ts->nsigframes].mask = old;
+        ts->nsigframes++;
+        if (g->flags & SA_RESETHAND) { g->handler = 0; set_host_signal(s); }
+
+        uint64_t style = (g->flags & SA_SIGINFO) ? 30 : 1;      /* UC_FLAVOR, UC_TRAD */
+        uint64_t zero = 0, sig64 = (uint64_t)s, fl = ss[17] & ~((1ULL << 10) | (1ULL << 8));   /* no DF, no TF */
+        uc_reg_write(uc, UC_X86_REG_RDI, &g->handler);
+        uc_reg_write(uc, UC_X86_REG_RSI, &style);
+        uc_reg_write(uc, UC_X86_REG_RDX, &sig64);
+        uc_reg_write(uc, UC_X86_REG_RCX, &sinfo);
+        uc_reg_write(uc, UC_X86_REG_R8, &uctx);
+        uc_reg_write(uc, UC_X86_REG_R9, &zero);
+        uc_reg_write(uc, UC_X86_REG_RSP, &sp);
+        uc_reg_write(uc, UC_X86_REG_RFLAGS, &fl);
+        TRACE("signal %d to handler %#llx (from %#llx)\n", s, (unsigned long long)g->handler, (unsigned long long)*pc);
+        *pc = g->tramp;
+    }
+}
+
 /* run this thread's Intel code until it ends; a fault ends the whole program */
 static void run_guest(uint64_t pc)
 {
@@ -1943,6 +2103,7 @@ static void run_guest(uint64_t pc)
     for (;;) {
         for (int i = 0; i < npending; i++) uc_forget_now(pending[i].start, pending[i].end);
         npending = 0;
+        if (ts->sigpend) deliver_signals(&pc);
         running = true;
         uint64_t e0 = stats ? stat_ns() : 0;
         err = uc_emu_start(uc, pc, 0, 0, 0);
@@ -1970,6 +2131,14 @@ static void run_guest(uint64_t pc)
             gil_lock();
         }
         if (ts->br_done) { ts->br_done = false; return; }
+        if (ts->sigreturn_to) {                 /* back from a signal handler */
+            uc_context_restore(uc, ts->sigreturn_to);
+            uc_context_free(ts->sigreturn_to);
+            ts->sigreturn_to = NULL;
+            uc_reg_read(uc, UC_X86_REG_RIP, &pc);
+            retry_addr = 1;
+            continue;
+        }
         if (err == UC_ERR_OK) { retry_addr = 1; continue; }
         if (had_pending && retry_addr != 1) continue;
         break;

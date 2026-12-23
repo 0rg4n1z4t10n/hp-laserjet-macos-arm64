@@ -11,6 +11,7 @@ mkdir -p "$B"
 otool -l "$B/hpv1-x86" | grep -A4 "segname __PAGEZERO\|segname __TEXT" | grep "segname\|vmaddr\|vmsize" | head -6
 cc -arch x86_64 -O1 -o "$B/hello" v1/emu/tests/hello.c || exit 1
 cc -arch x86_64 -O1 -fobjc-arc -framework Foundation -o "$B/hello-objc" v1/emu/tests/hello.m || exit 1
+cc -arch x86_64 -O1 -o "$B/signals" v1/emu/tests/signals.c || exit 1
 
 FAILS=0
 # macOS has no timeout(1); an alarm set before exec survives it and kills the program.
@@ -39,6 +40,14 @@ run hello 300 "$B/hello" one two; rc=$?
 [ $rc = 3 ] && grep -q "hello from Intel code" "$B/hello.out" && echo "PASS: hello" || { echo "FAIL: hello ($rc)"; FAILS=$((FAILS+1)); }
 run hello-objc 300 "$B/hello-objc"; rc=$?
 [ $rc = 0 ] && grep -q "item 0" "$B/hello-objc.out" && echo "PASS: hello-objc" || { echo "FAIL: hello-objc ($rc)"; FAILS=$((FAILS+1)); }
+limit 60 arch -x86_64 "$B/signals" > "$B/signals-rosetta.txt" 2>&1; echo "signals under Rosetta:"; cat "$B/signals-rosetta.txt"
+run signals 120 "$B/signals"; rc=$?
+[ $rc = 0 ] && cmp -s "$B/signals.out" "$B/signals-rosetta.txt" && echo "PASS: signals same as Rosetta" \
+    || { echo "FAIL: signals ($rc)"; diff "$B/signals-rosetta.txt" "$B/signals.out"; FAILS=$((FAILS+1)); }
+# a SIGTERM (CUPS cancelling a job) ends the emulated program by that signal
+"$B/hpv1-x86" /bin/sleep 30 > /dev/null 2>&1 &
+spid=$!; sleep 4; kill -TERM $spid; wait $spid; rc=$?
+[ $rc = 143 ] && echo "PASS: SIGTERM ends it as signal 15" || { echo "FAIL: SIGTERM gave exit $rc"; FAILS=$((FAILS+1)); }
 
 if [ -n "${HP_DMG:-}" ]; then
     MNT=$B/mnt; X=$B/hp-x
