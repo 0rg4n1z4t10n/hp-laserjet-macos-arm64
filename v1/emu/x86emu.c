@@ -106,7 +106,7 @@ static unsigned trace_thread(void);
 /* ---------- pages ---------- */
 
 #define GPAGE 0x1000ULL                 /* guest (Intel) page */
-#define WINDOW_END 0x180000000ULL     /* we link with -image_base 0x180000000: below it is free for windows */
+#define WINDOW_END 0x180000000ULL     /* build.sh links with a __PAGEZERO up to here: below it is free for windows */
 static uint64_t HPAGE;                  /* host page, 16 KB on Apple silicon */
 #define DOWN(x, p) ((x) & ~((p) - 1))
 #define UP(x, p) (((x) + (p) - 1) & ~((p) - 1))
@@ -510,8 +510,16 @@ __attribute__((constructor(101))) static void hold_window(int argc, char **argv,
     mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
     mach_port_t obj;
     mach_vm_address_t first = WINDOW_END;
-    if (mach_vm_region(mach_task_self(), &r, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj) == KERN_SUCCESS)
+    if (mach_vm_region(mach_task_self(), &r, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj) == KERN_SUCCESS) {
+        /* linked with a __PAGEZERO that covers the whole window (build.sh does): it is held
+           for us from the start, nothing of ours can ever land there */
+        if (r <= lo && r + size >= WINDOW_END && info.protection == VM_PROT_NONE && info.max_protection == VM_PROT_NONE) {
+            resv_lo = lo; resv_hi = WINDOW_END; held_from_start = true;
+            unsetenv("HPV1_X86_TRIES");
+            return;
+        }
         first = r < lo ? lo : r;
+    }
     if (first >= lo + HOLD_MIN && hold_range(lo, first < WINDOW_END ? first : WINDOW_END)) {
         unsetenv("HPV1_X86_TRIES");
         return;

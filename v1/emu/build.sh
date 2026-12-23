@@ -19,6 +19,8 @@ if [ ! -f "$UC/lib/libunicorn.a" ]; then
     cmake --build "$B/uc-build" -j "$(sysctl -n hw.ncpu)" > "$B/uc-build.log"
     cmake --install "$B/uc-build" > /dev/null
 fi
-cc -arch arm64 -O2 -g -Wall -Wextra -Wno-unused-parameter -I"$UC/include" -o "$B/hpv1-x86" \
+# __PAGEZERO up to 0x180000000 (WINDOW_END in x86emu.c): the kernel can't put us (it put us
+# at 0x100000000 plus a random slide) or anything of ours where old Intel programs must appear
+cc -arch arm64 -O2 -g -Wall -Wextra -Wno-unused-parameter -I"$UC/include" -Wl,-pagezero_size,0x180000000 -o "$B/hpv1-x86" \
     v1/emu/x86emu.c "$UC/lib/libunicorn.a" -lpthread -lm
 echo "built $B/hpv1-x86"
