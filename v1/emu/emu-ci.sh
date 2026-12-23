@@ -12,6 +12,7 @@ otool -l "$B/hpv1-x86" | grep -A4 "segname __PAGEZERO\|segname __TEXT" | grep "s
 cc -arch x86_64 -O1 -o "$B/hello" v1/emu/tests/hello.c || exit 1
 cc -arch x86_64 -O1 -fobjc-arc -framework Foundation -o "$B/hello-objc" v1/emu/tests/hello.m || exit 1
 cc -arch x86_64 -O1 -o "$B/signals" v1/emu/tests/signals.c || exit 1
+cc -arch x86_64 -O1 -o "$B/spawn" v1/emu/tests/spawn.c || exit 1
 
 FAILS=0
 # macOS has no timeout(1); an alarm set before exec survives it and kills the program.
@@ -44,6 +45,10 @@ limit 60 arch -x86_64 "$B/signals" > "$B/signals-rosetta.txt" 2>&1; echo "signal
 run signals 120 "$B/signals"; rc=$?
 [ $rc = 0 ] && cmp -s "$B/signals.out" "$B/signals-rosetta.txt" && echo "PASS: signals same as Rosetta" \
     || { echo "FAIL: signals ($rc)"; diff "$B/signals-rosetta.txt" "$B/signals.out"; FAILS=$((FAILS+1)); }
+limit 60 arch -x86_64 "$B/spawn" > "$B/spawn-rosetta.txt" 2>&1; echo "spawn under Rosetta:"; cat "$B/spawn-rosetta.txt"
+run spawn 120 "$B/spawn"; rc=$?
+[ $rc = 0 ] && cmp -s "$B/spawn.out" "$B/spawn-rosetta.txt" && echo "PASS: spawn same as Rosetta" \
+    || { echo "FAIL: spawn ($rc)"; diff "$B/spawn-rosetta.txt" "$B/spawn.out"; FAILS=$((FAILS+1)); }
 # a SIGTERM (CUPS cancelling a job) ends the emulated program by that signal
 "$B/hpv1-x86" /bin/sleep 30 > /dev/null 2>&1 &
 spid=$!; sleep 4; kill -TERM $spid; wait $spid; rc=$?

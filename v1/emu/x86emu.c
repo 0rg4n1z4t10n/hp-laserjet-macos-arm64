@@ -879,6 +879,23 @@ static struct hostret host_call(long num, const uint64_t a[8])
     return r;
 }
 
+/* argv or envp for the kernel: the strings may sit in the window (an old program's constants) */
+static uint64_t *xl_vec(uint64_t v)
+{
+    if (!v) return NULL;
+    const uint64_t *g = (const uint64_t *)(uintptr_t)v;
+    size_t n = 0;
+    while (g[n]) n++;
+    uint64_t *h = calloc(n + 1, sizeof *h);
+    if (!h) return NULL;
+    for (size_t i = 0; i < n; i++) h[i] = xl(g[i]);
+    return h;
+}
+
+#ifndef EBADARCH
+#define EBADARCH 86
+#endif
+
 /* Intel processes' system call classes (rax >> 24) */
 #define SC_MACH 1
 #define SC_UNIX 2
@@ -932,11 +949,12 @@ static pthread_attr_t *host_thread_attr(pthread_attr_t *at)
     return at;
 }
 
+static bool watchdog_started;
 static void start_watchdog(void)
 {
-    static bool started;
+    bool started = watchdog_started;
+    watchdog_started = true;
     if (started) return;
-    started = true;
     pthread_t w; pthread_attr_t at;
     if (pthread_create(&w, host_thread_attr(&at), watchdog, NULL)) die("cannot start a thread");
 }
@@ -1146,6 +1164,26 @@ static void bridge_init(void)
 {
     int r = _pthread_workqueue_init_with_workloop(bridge_worker, bridge_kevent, bridge_workloop, 0, 0);
     if (r) fprintf(stderr, "hpv1-x86: the kernel's thread pool is not available (%d)\n", r);
+}
+
+/* In a forked child only this thread is left: forget the others, and locks they may have held. */
+static void after_fork_child(void)
+{
+    gil_m = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+    gil_c = (pthread_cond_t)PTHREAD_COND_INITIALIZER;
+    gil_waiting = 0;
+    gil_next = gil_serving + 1;         /* our ticket is the one being served */
+    gil_holder = ts;
+    wq_m = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
+    wq_c = (pthread_cond_t)PTHREAD_COND_INITIALIZER;
+    wq_head = wq_count = wq_idle = wq_starting = wq_threads = 0;
+    watchdog_started = false;
+    ts->port = mach_thread_self();
+    ts->pth = pthread_self();
+    ts->next = NULL;
+    all_threads = ts;
+    nthreads = 1;
+    main_ts = ts;
 }
 
 static void wq_request(int n, uint64_t prio)  /* with the lock held */
@@ -1693,10 +1731,52 @@ static void hook_syscall(uc_engine *u, void *user)
             }
             handled = false;
             break;
-        case 2: case 66: case 59: case 244:     /* fork, vfork, execve, posix_spawn: not yet */
-            fprintf(stderr, "hpv1-x86: the program wants to start another program (%s), which isn't supported yet\n", unix_name(num));
-            err = true; r0 = ENOTSUP;
+        case 2: case 66: {                      /* fork, vfork (a vfork is a fork here) */
+            pid_t pid = fork();                 /* the C library's, so the Mac's own libraries stay sane */
+            if (pid < 0) { err = true; r0 = (uint64_t)errno; break; }
+            if (pid == 0) { after_fork_child(); r0 = 0; r1 = 1; }   /* Intel libc: rdx 1 means the child */
+            else { r0 = (uint64_t)pid; r1 = 0; }
+            TRACE("%s() = %d\n", unix_name(num), (int)pid);
             break;
+        }
+        case 59: case 244: {                    /* execve, posix_spawn */
+            /* The kernel starts the program; an Intel-only one, with no Rosetta, starts in hpv1-x86. */
+            int pi = num == 59 ? 0 : 1, ai = num == 59 ? 1 : 3, ei = num == 59 ? 2 : 4;
+            uint64_t *av = xl_vec(a[ai]), *ev = xl_vec(a[ei]);
+            uint64_t b[8];
+            memcpy(b, a, sizeof b);
+            b[ai] = (uint64_t)(uintptr_t)av; b[ei] = (uint64_t)(uintptr_t)ev;
+            gil_unlock();
+            struct hostret hr = host_call(num, b);
+            gil_lock();
+            if (hr.err && hr.x0 == EBADARCH && b[pi]) {
+                static char self[PATH_MAX];
+                uint32_t sz = sizeof self;
+                size_t n = 0;
+                while (av && av[n]) n++;
+                uint64_t *nv = calloc(n + 5, sizeof *nv);
+                if (nv && _NSGetExecutablePath(self, &sz) == 0) {
+                    size_t k = 0;
+                    nv[k++] = (uint64_t)(uintptr_t)"hpv1-x86";
+                    nv[k++] = (uint64_t)(uintptr_t)"--argv0";
+                    nv[k++] = n ? av[0] : b[pi];
+                    nv[k++] = b[pi];
+                    for (size_t i = 1; i < n; i++) nv[k++] = av[i];
+                    nv[k] = 0;
+                    b[pi] = (uint64_t)(uintptr_t)self;
+                    b[ai] = (uint64_t)(uintptr_t)nv;
+                    gil_unlock();
+                    hr = host_call(num, b);
+                    gil_lock();
+                }
+                free(nv);
+            }
+            free(av); free(ev);
+            r0 = hr.x0; r1 = hr.x1; err = hr.err;
+            TRACE("%s(\"%s\") = %s%#llx\n", unix_name(num), b[pi] ? (const char *)(uintptr_t)b[pi] : "",
+                  err ? "error " : "", (unsigned long long)r0);
+            break;
+        }
         case 489:                               /* mremap_encrypted */
             err = true; r0 = ENOTSUP;
             break;
