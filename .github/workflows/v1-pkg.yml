@@ -41,11 +41,11 @@ jobs:
         run: |
           VERSION=$(cat v1/VERSION)-dev.$BUILD_NUMBER
           ./v1/pkg/build-pkg.sh "$VERSION" build/v1-emu/hpv1-x86 build/hpv1-run
-      - name: Install, print through CUPS, uninstall
-        run: ./v1/pkg/pkg-ci.sh
       - name: Upload installer
         if: matrix.os == 'macos-15'
         uses: actions/upload-artifact@v4
         with:
           name: hpv1-installer
           path: dist/hpv1-*.pkg
+      - name: Install, print through CUPS, uninstall
+        run: ./v1/pkg/pkg-ci.sh
