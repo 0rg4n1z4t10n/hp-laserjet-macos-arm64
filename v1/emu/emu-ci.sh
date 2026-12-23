@@ -33,6 +33,11 @@ run() {     # run NAME TIMEOUT PROGRAM ARGS...: run it under hpv1-x86, keep a tr
     head -c 3000 "$B/$name.out" | LC_ALL=C tr -c '[:print:]\n' '.'; echo
     echo "-- stderr:"; tail -c 3000 "$B/$name.err"; echo
     echo "-- last system calls:"; grep -v "^  " "$B/$name.trace" | tail -25
+    if [ $rc -ge 128 ]; then     # the emulator itself crashed: where (macOS's crash report)
+        local ips
+        ips=$(ls -t "$HOME"/Library/Logs/DiagnosticReports/hpv1-x86*.ips /Library/Logs/DiagnosticReports/hpv1-x86*.ips 2>/dev/null | head -1)
+        [ -n "$ips" ] && python3 -I "$ROOT/v1/emu/crash-summary.py" "$ips"
+    fi
     echo "-- system calls by name:"; sed -n 's/^hpv1-x86: \([a-z_0-9]*\)(.*/\1/p' "$B/$name.trace" | sort | uniq -c | sort -rn | head -40 | tr '\n' ' '; echo
     return $rc
 }

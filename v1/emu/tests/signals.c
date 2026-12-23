@@ -27,6 +27,7 @@ static void *writer(void *arg) { (void)arg; sleep(3); write(fds[1], "x", 1); ret
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_usr1;
