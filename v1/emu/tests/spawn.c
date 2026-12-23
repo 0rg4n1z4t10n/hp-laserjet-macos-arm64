@@ -17,7 +17,8 @@ int main(void)
     int e = posix_spawn(&pid, "/bin/echo", NULL, NULL, av, environ);
     if (e == 0) waitpid(pid, &st, 0);
     printf("posix_spawn: %d, exit %d\n", e, WEXITSTATUS(st));
-    printf("system: %d\n", WEXITSTATUS(system("echo from system; exit 3")));
+    int r = system("echo from system; exit 3");
+    printf("system: %d\n", WEXITSTATUS(r));
     FILE *p = popen("echo from popen", "r");
     char line[64] = "";
     if (p) { fgets(line, sizeof line, p); printf("popen: %s", line); printf("pclose: %d\n", pclose(p)); }
