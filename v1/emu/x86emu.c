@@ -1158,6 +1158,11 @@ static void bridge_upcall(uint64_t *wlid, void **events, int *nevents)
     if (wlid) *(uint64_t *)(uintptr_t)(list - 8) = *wlid;
     uint64_t top = list - 64;
     TRACE("kernel pool thread %#x: %d events%s, flags %#x\n", ts->port, n, wlid ? " (workloop)" : "", flags);
+    for (int i = 0; i < n && trace; i++) {
+        const struct kevent_qos_h *ev = (const struct kevent_qos_h *)(uintptr_t)list + i;
+        TRACE("  event %d: ident %#llx filter %d flags %#x fflags %#x data %lld\n", i, (unsigned long long)ev->ident,
+              ev->filter, ev->flags, ev->fflags, (long long)ev->data);
+    }
     enter_thread(pthread_reg.wqthread, ts->wq_self, ts->port, ts->wq_stack, list, flags, (uint64_t)n,
                  entry_rsp(pthread_reg.wqthread, top), ts->wq_self + pthread_reg.tsd_offset);
     run_guest(pthread_reg.wqthread);
@@ -1168,6 +1173,10 @@ static void bridge_upcall(uint64_t *wlid, void **events, int *nevents)
     /* changes handed back this way skip kevent_times: Mach-time timers to ticks here too
        (a dispatch timer re-armed from a workloop thread would otherwise wait 41 times too long) */
     struct kevent_qos_h *ch = (struct kevent_qos_h *)*events;
+    for (int i = 0; i < m && trace; i++)
+        TRACE("  change %d: ident %#llx filter %d flags %#x fflags %#x data %lld ext1 %llu\n", i,
+              (unsigned long long)ch[i].ident, ch[i].filter, ch[i].flags, ch[i].fflags, (long long)ch[i].data,
+              (unsigned long long)ch[i].ext[1]);
     for (int i = 0; i < m; i++) {
         if (ch[i].filter != EVFILT_TIMER_ || !(ch[i].fflags & NOTE_MACHTIME_)) continue;
         ch[i].data = (int64_t)ns_to_ticks((uint64_t)ch[i].data);

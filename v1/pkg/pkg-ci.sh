@@ -80,6 +80,9 @@ queue() {   # queue NAME PPD ENGINE: print the test page, capture what the print
                 echo "   thread $th:"
                 sudo cat "$tf" | grep "^hpv1-x86 \[$th\]: " | tail -8 | cut -c1-200
             done
+            echo "   kevent changes handed back, most common:"
+            sudo cat "$tf" | grep ":   change " | sed -E 's/data .*//; s/^hpv1-x86 \[[0-9a-f]*\]: +//' | sort | uniq -c | sort -rn | head -8
+            echo "   the last timer changes:"; sudo cat "$tf" | grep ":   change .*filter -7" | tail -6 | cut -c1-200
             echo "   the last lines:"; sudo tail -30 "$tf" | cut -c1-200
             sudo rm -f "$tf"
         done
