@@ -63,6 +63,9 @@ extern char **environ;
 static int trace;
 /* HPV1_X86_STATS=1: where the time went, printed at the end */
 static int stats;
+/* CPUs the Intel code is told about: one by default.  Only one Intel thread runs at a time (the
+   lock), so more would only add threads that wait for each other; HPV1_X86_NCPU changes it. */
+static int emu_ncpu = 1;
 static struct { uint64_t t0, emu_ns, host_ns, gilwait_ns, forget_ns, starts, syscalls, forgets, forget_pages, faultmaps, preempts; } st;
 static uint64_t stat_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static void print_stats(void)
@@ -1227,9 +1230,6 @@ static bool str_eq(uint64_t gaddr, const char *s) { return gaddr && strcmp((cons
 
 /* sysctl values an Intel Mac would give; NULL value: "not found" */
 struct fake_sysctl { const char *name; int type; int64_t ival; const char *sval; };
-/* CPUs the Intel code is told about: one by default.  Only one Intel thread runs at a time (the
-   lock), so more would only add threads that wait for each other; HPV1_X86_NCPU changes it. */
-static int emu_ncpu = 1;
 static const struct fake_sysctl FAKE[] = {
     { "hw.ncpu", 'n', 0, NULL },
     { "hw.activecpu", 'n', 0, NULL },
