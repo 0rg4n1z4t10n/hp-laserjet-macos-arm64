@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Write a gray-level probe page as a CUPS raster.
 
 Usage: make-probe-raster.py IN.ras OUT.ras LAYOUT.json

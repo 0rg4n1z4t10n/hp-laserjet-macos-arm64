@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # End-to-end test on a Mac with the installer applied: add a real CUPS
 # queue for each PPD that prints to a fake network printer on
 # 127.0.0.1:9100, print tests/testpage.pdf, and check what arrived.

@@ -1,9 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
 // Reads the printer's PJL status replies on the CUPS back channel (file
 // descriptor 3) while the job prints, and tells CUPS when the printer is
 // out of paper, jammed or open, as HP's filters did.  The job header asks
 // the printer for this status (@PJL USTATUS DEVICE/JOB/PAGE = ON).
 //
-// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+// Copyright (C) 2026 hpjbig contributors.
 
 import Darwin
 import Foundation

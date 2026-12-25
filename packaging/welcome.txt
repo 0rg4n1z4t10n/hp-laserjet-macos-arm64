@@ -17,5 +17,8 @@ To remove the driver later:
 
   sudo /Library/Printers/hpjbig/bin/hpjbig-uninstall
 
-This driver is free software under the GNU GPL, version 2 or later. It is
+This driver is free software. The filter, the firmware tool and the Wi-Fi
+setup tools contain code from foo2zjs, JBIG-KIT and HPLIP and are under the
+GNU GPL, version 3 or later; everything else is under the Apache License
+2.0. Its source is at github.com/0rg4n1z4t10n/hp-laserjet-macos-arm64. It is
 not made or supported by HP or Apple.

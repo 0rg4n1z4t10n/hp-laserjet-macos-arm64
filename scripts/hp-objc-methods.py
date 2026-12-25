@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 # Prints chosen Objective-C methods of one of HP's programs from its otool
 # disassembly, with the constant strings (@"...") they use written out,
 # which otool can't do for these programs.  Run in CI by
@@ -7,7 +8,7 @@
 #
 # Usage: hp-objc-methods.py PROGRAM OTOOL-oV.txt OTOOL-tvV.txt METHOD...
 #
-# Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+# Copyright (C) 2026 hpjbig contributors.
 
 import re
 import struct

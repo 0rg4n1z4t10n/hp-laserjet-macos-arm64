@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // hpjbig-firmwared - send firmware to HP LaserJet P1005/P1006/P1007/P1008/
 // P1009/P1505.
 //
@@ -10,7 +11,6 @@
 //
 // Swift version of src/hpjbig-firmwared.c.
 // Copyright (c) 2026 the hp-laserjet-macos-arm64 authors.
-// GNU General Public License version 2 or later; see COPYING.
 
 import Darwin
 import Dispatch

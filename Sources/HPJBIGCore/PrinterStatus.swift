@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // What the printer says about itself, turned into CUPS printer-state-reasons
 // and marker (supply level) attributes, the way HP's macOS driver reported
 // them:
@@ -12,11 +13,9 @@
 //   /DevMgmt/ConsumableConfigDyn.xml from the printer's settings interface
 //   and wrote "ATTR: marker-levels=...".  `parseSupplies` reads that page.
 //
-// The PJL code ranges follow HP's PJL Technical Reference, as HPLIP's
-// base/status.py maps them (copyright HP Development Company, L.P.;
-// GPL-2.0-or-later).
+// The PJL code ranges follow HP's PJL Technical Reference.
 //
-// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+// Copyright (C) 2026 hpjbig contributors.
 
 import Foundation
 

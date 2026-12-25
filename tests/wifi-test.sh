@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Tests hpjbig-wifi against tests/fake-ledm.py over TCP (no printer needed):
 # status, scan (with a 202 and chunked replies), and join, checking the
 # exact profile XML the printer receives.  Runs on Linux and macOS.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Write a two-page PDF for comparing printer output with HP's drivers.
 
 Usage: make-oracle-pdf.py WIDTH_PT HEIGHT_PT OUT.pdf

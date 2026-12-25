@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Inventory of Apple's last "HP Printer Drivers" package (5.1.1, 2021), run in
 # CI on a Mac.  It prints what the package installs for the LaserJet
 # P1102/P1005 family and which CPU architectures its programs were built

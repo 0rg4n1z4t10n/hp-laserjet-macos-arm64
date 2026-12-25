@@ -1,5 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
 import XCTest
 @testable import HPJBIGCore
+@testable import HPJBIGGPL
 
 final class CoreTests: XCTestCase {
     func testFirmwareChoice() {

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # hpjbig-update-queues: give printers that already use an hpjbig driver the
 # PPD this installer just put in place, keeping the choices made for each
 # printer (paper size, tray, density...).  CUPS keeps its own copy of a

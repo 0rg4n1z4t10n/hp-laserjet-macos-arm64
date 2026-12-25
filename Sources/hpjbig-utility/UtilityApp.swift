@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
 // hpjbig Printer Utility: sets up the Wi-Fi of an HP LaserJet Pro P1102w
 // (and the other P110x "w" models, the M1217nfw and the M1218nfs) in a
 // window, over the USB cable or the printer's network address, the way
 // HP's LaserJet Professional Utility did.  Printers & Scanners opens it
 // from Options & Supplies > Utility (the PPDs' *APPrinterUtilityPath).
 //
-// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+// Copyright (C) 2026 hpjbig contributors.
 
 import AppKit
 import Combine

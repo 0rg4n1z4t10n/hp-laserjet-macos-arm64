@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """A fake HP LEDM printer for testing hpjbig-wifi without hardware.
 
 It answers the requests HP's setup tools send to a LaserJet Pro P1102w

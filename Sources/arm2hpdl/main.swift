@@ -1,9 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // arm2hpdl - add HP's download header and trailer to an ARM ELF firmware
 // image.  Swift version of foo2zjs's arm2hpdl.c by Rick Richardson
 // (GNU GPL version 2 or later); same options and output.
 
 import Foundation
 import HPJBIGCore
+import HPJBIGGPL
 
 func usage() -> Never {
     FileHandle.standardError.write(Data("""

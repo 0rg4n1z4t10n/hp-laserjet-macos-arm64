@@ -1,0 +1,154 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+Local changes to foo2zjs's zjsdecode.c and xqxdecode.c, which the tests use
+to decode the printers' streams.  A small pjl_magic_next helper lets the PJL
+header loop stop at the stream's magic number (directly or after a UEL):
+HP's own drivers write PJL lines that the original exact-match checks don't
+recognise.  xqxdecode.c also continues an image when HP's filter splits it
+into 64 KB records, each after a plane header that repeats the JBIG header.
+
+--- a/zjsdecode.c
++++ b/zjsdecode.c
+@@ -149,6 +149,42 @@
+ 	printf("%6x:    ", curOff);
+ }
+ 
++/*
++ * hpjbig change: stop reading the PJL header when the next bytes are the
++ * stream's magic number, either directly or after a UEL.  HP's own drivers
++ * write PJL that the exact-match checks below don't recognise.
++ * Returns 1 when the magic is next (after skipping a UEL), 0 otherwise.
++ */
++static int
++pjl_magic_next(FILE *fp, int *curOff)
++{
++    char	peek[13];
++    long	pos = ftell(fp);
++    size_t	n;
++    int		k;
++    static const char *magics[] = { "JZJZ", "ZJZJ", ",XQX", "XQX,", NULL };
++
++    if (pos < 0)
++	return 0;
++    n = fread(peek, 1, sizeof(peek), fp);
++    fseek(fp, pos, SEEK_SET);
++    for (k = 0; magics[k]; ++k)
++    {
++	if (n >= 4 && memcmp(peek, magics[k], 4) == 0)
++	    return 1;
++	if (n >= 13 && memcmp(peek, "\033%-12345X", 9) == 0
++		    && memcmp(peek + 9, magics[k], 4) == 0)
++	{
++	    proff(*curOff);
++	    printf("\\033%%-12345X\n");
++	    fseek(fp, pos + 9, SEEK_SET);
++	    *curOff += 9;
++	    return 1;
++	}
++    }
++    return 0;
++}
++
+ void
+ decode(FILE *fp)
+ {
+@@ -271,7 +307,7 @@
+     {
+ 	char	buf[1024];
+ 
+-	while (fgets(buf, sizeof(buf), fp))
++	while (!pjl_magic_next(fp, &curOff) && fgets(buf, sizeof(buf), fp))
+ 	{
+ 	    if (PrintOffset)
+ 		printf("%d:	", curOff);
+--- a/xqxdecode.c
++++ b/xqxdecode.c
+@@ -142,6 +142,42 @@
+ 	printf("%6x:	", curOff);
+ }
+ 
++/*
++ * hpjbig change: stop reading the PJL header when the next bytes are the
++ * stream's magic number, either directly or after a UEL.  HP's own drivers
++ * write PJL that the exact-match checks below don't recognise.
++ * Returns 1 when the magic is next (after skipping a UEL), 0 otherwise.
++ */
++static int
++pjl_magic_next(FILE *fp, int *curOff)
++{
++    char	peek[13];
++    long	pos = ftell(fp);
++    size_t	n;
++    int		k;
++    static const char *magics[] = { "JZJZ", "ZJZJ", ",XQX", "XQX,", NULL };
++
++    if (pos < 0)
++	return 0;
++    n = fread(peek, 1, sizeof(peek), fp);
++    fseek(fp, pos, SEEK_SET);
++    for (k = 0; magics[k]; ++k)
++    {
++	if (n >= 4 && memcmp(peek, magics[k], 4) == 0)
++	    return 1;
++	if (n >= 13 && memcmp(peek, "\033%-12345X", 9) == 0
++		    && memcmp(peek + 9, magics[k], 4) == 0)
++	{
++	    proff(*curOff);
++	    printf("\\033%%-12345X\n");
++	    fseek(fp, pos + 9, SEEK_SET);
++	    *curOff += 9;
++	    return 1;
++	}
++    }
++    return 0;
++}
++
+ void
+ decode(FILE *fp)
+ {
+@@ -161,6 +197,7 @@
+     int			bihlen = 0;
+     int			imageCnt[5] = {0,0,0,0,0};
+     int         	pn = 0;
++    int			jbigActive = 0;	/* a JBIG image is being decoded */
+     int         	incrY = 0;
+     int			totSize = 0;
+ 
+@@ -178,7 +215,7 @@
+     {
+ 	char	buf[1024];
+ 
+-	while (fgets(buf, sizeof(buf), fp))
++	while (!pjl_magic_next(fp, &curOff) && fgets(buf, sizeof(buf), fp))
+ 	{
+ 	    proff(curOff);
+ 	    if (buf[0] == '\033')
+@@ -315,6 +352,7 @@
+ 			else
+ 			    debug(0, "Missing image %dx%d!\n", h, w);
+ 			jbg_dec_free(&s[pn]);
++			jbigActive = 0;
+ 		    }
+ 		}
+ 	    }
+@@ -376,10 +414,19 @@
+ 		    if (rc != 1) break;
+ 		    printf("	%s(0x%lx)\n", codestr, (long) item.type);
+ 		    print_bih(bih);
+-		    if (DecFile)
++		    /*
++		     * Local change: HP's own filter splits a large image
++		     * into 64 KB XQX_JBIG records, each after an
++		     * XQX_START_PLANE that repeats the BIH.  While an image
++		     * is still being decoded, a repeated BIH continues it.
++		     */
++		    if (DecFile && jbigActive)
++			printf("	(continues the image above)\n");
++		    else if (DecFile)
+ 		    {
+ 			size_t	cnt;
+ 
++			jbigActive = 1;
+ 			jbg_dec_init(&s[pn]);
+ 			rc = jbg_dec_in(&s[pn], bih, bihlen, &cnt);
+ 			if (rc == JBG_EIMPL)

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // rastertohpjbig - CUPS raster filter for HP host-based JBIG LaserJets.
 //
 // Swift version of src/rastertohpjbig.c.  libcups is used only to read the
@@ -5,12 +6,11 @@
 // printer's device ID.  Everything else is in HPJBIGCore, in Swift.
 //
 // Copyright (C) 2026 hp-laserjet-macos-arm64 contributors
-// Portions derived from foo2zjs/foo2xqx, Copyright (C) Rick Richardson.
-// GNU General Public License version 2 or later; see COPYING.
 
 import CCups
 import Foundation
 import HPJBIGCore
+import HPJBIGGPL
 
 let version = ProcessInfo.processInfo.environment["HPJBIG_VERSION_OVERRIDE"] ?? hpjbigVersion
 let firmwareDir = "/Library/Printers/hpjbig/firmware"

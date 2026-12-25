@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # hpjbig driver: fix ownership (CUPS refuses filters that others can change),
 # start the P1005/P1006 firmware helper, and get that firmware from Apple's
 # HP package now if it is missing or damaged (about 600 MB, once).

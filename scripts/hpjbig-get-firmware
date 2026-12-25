@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # hpjbig-get-firmware - install the firmware that the HP LaserJet P1005,
 # P1006, P1007, P1008, P1009 and P1505 need every time they are switched on.
 #

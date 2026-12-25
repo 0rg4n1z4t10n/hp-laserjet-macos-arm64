@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // commandtohpjbig: the CUPS command filter (application/vnd.cups-command)
 // for the printers whose settings interface reports supply levels: the
 // LaserJet Pro P1100, P1560 and P1600 series and the M1130/M1210 MFPs.
@@ -9,7 +10,7 @@
 //   commandtohpjbig job user title copies options [file]   (run by CUPS)
 //   commandtohpjbig --report [URI] [-v]   print what the printer reports
 //
-// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+// Copyright (C) 2026 hpjbig contributors.
 
 import Darwin
 import Foundation

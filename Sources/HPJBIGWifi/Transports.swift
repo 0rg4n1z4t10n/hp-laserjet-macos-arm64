@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // The two ways to reach a printer's LEDM settings: its web server on the
 // network, or the vendor HTTP interface on USB (IOKit).  Shared by the
 // hpjbig-wifi command and the hpjbig Printer Utility app.

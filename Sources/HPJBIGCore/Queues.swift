@@ -1,7 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
 // CUPS printer queues that use an hpjbig driver: parsing lpoptions output
 // and finding the queue a launch names.  Used by the Printer Utility.
 //
-// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+// Copyright (C) 2026 hpjbig contributors.
 
 import Foundation
 

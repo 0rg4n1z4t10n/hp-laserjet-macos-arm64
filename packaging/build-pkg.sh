@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Build the unsigned installer: dist/hpjbig-VERSION.pkg
 # Run on macOS after `make swift` (the installer ships the Swift programs).
 set -euo pipefail
@@ -21,6 +22,8 @@ install -m 0755 $S/rastertohpjbig $S/commandtohpjbig "$P/filter/"
 install -m 0755 $S/hpjbig-firmwared $S/arm2hpdl "$P/libexec/"
 install -m 0755 scripts/hpjbig-get-firmware scripts/hpjbig-update-queues packaging/hpjbig-uninstall $S/hpjbig-wifi "$P/bin/"
 install -m 0644 LICENSE "$P/LICENSE.txt"
+mkdir -p "$P/LICENSES"
+install -m 0644 LICENSES/*.txt "$P/LICENSES/"
 install -m 0644 README.md "$P/README.md"
 touch "$P/firmware/.keep"
 

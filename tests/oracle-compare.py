@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Compare our printer stream with HP's for the same pages.
 
 Usage: oracle-compare.py CASE_DIR DECODE_DIR

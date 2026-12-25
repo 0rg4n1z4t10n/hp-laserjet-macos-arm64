@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Write a deterministic multi-page P4 PBM for the golden tests.
 
 Usage: make-pattern.py WIDTH HEIGHT PAGES > out.pbm

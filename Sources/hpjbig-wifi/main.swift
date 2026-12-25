@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // hpjbig-wifi: set up the Wi-Fi of an HP LaserJet Pro P1102w (and the other
 // P110x "w" models, and the M1217nfw/M1218nfs MFPs) from a Mac, over the USB
 // cable, the way HP's old setup tools did.  Swift version of
@@ -8,11 +9,12 @@
 //   hpjbig-wifi scan                      networks the printer can see
 //   hpjbig-wifi join SSID [--wait N]      join a network (asks for the password)
 //
-// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+// Copyright (C) 2026 hpjbig contributors.
 
 import Darwin
 import Foundation
 import HPJBIGCore
+import HPJBIGGPL
 import HPJBIGWifi
 
 setvbuf(stdout, nil, _IOLBF, 0)
