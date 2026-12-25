@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # hpv1-setup - install HP's own printer drivers on an Apple silicon Mac.
 #
 # HP's drivers belong to HP and are not part of this package.  This script

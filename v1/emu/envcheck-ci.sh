@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # CI only: build Unicorn and hpv1-envcheck, run the check from a shell and
 # then as a CUPS filter launched by cupsd (inside the CUPS sandbox), and
 # print both reports.  Needs sudo.

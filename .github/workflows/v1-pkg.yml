@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 name: v1-pkg
 
 # The v1 installer: hpv1-x86 and hpv1-run in a package that installs HP's

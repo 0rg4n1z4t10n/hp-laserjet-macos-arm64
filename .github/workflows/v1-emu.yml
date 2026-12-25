@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 name: v1-emu
 
 # The x86_64 emulator for v1 (runs HP's Intel code without Rosetta).

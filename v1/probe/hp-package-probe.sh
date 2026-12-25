@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # v1 feasibility probe: can HP's original Intel drivers from Apple's last
 # "HP Printer Drivers" package (5.1.1, 2021) run on an Apple silicon Mac?
 #

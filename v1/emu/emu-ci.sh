@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # CI only: build hpv1-x86 and run Intel programs with it on Apple silicon:
 # small test programs first, then HP's filters from Apple's package.
 # Needs sudo (HP's files are installed as macOS would install them).

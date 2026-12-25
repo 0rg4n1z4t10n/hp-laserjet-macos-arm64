@@ -1,3 +1,6 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+Our change to Unicorn 2.1.4 (GPL-2.0), applied by build.sh.
+
 diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
 index 3d0bebd..6d37769 100644
 --- a/qemu/accel/tcg/cputlb.c

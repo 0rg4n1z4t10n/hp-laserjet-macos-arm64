@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Starting other programs: posix_spawn, system, popen, fork + exit, fork + exec. */
 #include <spawn.h>
 #include <stdio.h>

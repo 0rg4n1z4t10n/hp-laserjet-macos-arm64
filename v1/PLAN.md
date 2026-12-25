@@ -71,7 +71,7 @@ one more year, and needs a plan for after.
 
 ## Plan
 
-1. **Installer** (ours, Apple silicon, GPL): downloads Apple's package at
+1. **Installer** (ours, Apple silicon, Apache-2.0): downloads Apple's package at
    install time, refuses it unless Apple signed it, and installs HP's files
    the way Apple's package did, minus the kernel extension.  If Rosetta is
    missing it asks the user to install it (Apple's licence is theirs to
@@ -139,9 +139,12 @@ macOS program:
 - **Code signing:** the Mac never runs Intel code itself, so no Intel code
   needs signing; only `hpv1-x86` is signed (with the JIT entitlement if the
   installed CUPS sandbox wants it).
-- **Licences:** HP's programs run inside our GPL emulator process, the way
-  QEMU or Wine run other people's programs: the emulator is GPL, the
-  programs keep their own licence, and neither is linked into the other.
+- **Licences:** HP's programs run inside our emulator process, the way
+  QEMU or Wine run other people's programs: they keep their own licence,
+  and neither is linked into the other. Our files are Apache-2.0, except
+  `x86emu.c` and the Unicorn patch: hpv1-x86 links Unicorn, which is
+  GPL-2.0, so the binary is GPL-2.0 (whether `x86emu.c` itself can stay
+  Apache-2.0 is an open question).
 - **Threads:** each Intel thread has its own Unicorn engine, and one lock
   lets one of them run at a time (switched every 10 ms).  libdispatch's
   plain pool threads are ours.  Its kevent and workloop threads come from

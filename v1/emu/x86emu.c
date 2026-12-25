@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * hpv1-x86: run an Intel (x86_64) macOS program on Apple silicon, without
  * Rosetta.
@@ -25,7 +26,6 @@
  * -t (or HPV1_X86_TRACE=1) logs every system call to stderr.
  *
  * Copyright (C) 2026  hp-laserjet-macos-arm64 contributors.
- * GPL-2.0-or-later (Unicorn is GPL-2.0).
  */
 #define _DARWIN_C_SOURCE
 #include <errno.h>

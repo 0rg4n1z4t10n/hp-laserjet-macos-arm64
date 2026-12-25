@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # CI only: install dist/hpv1-*.pkg as a user would (the installer downloads
 # HP's drivers from Apple), check what it installed, print through real
 # CUPS queues with HP's own printer files with Rosetta and with the

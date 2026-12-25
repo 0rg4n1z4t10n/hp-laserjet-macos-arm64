@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Build hpv1-x86 (arm64) into build/v1-emu/hpv1-x86, with Unicorn 2.1.4 and
 # our patch, built once into build/v1-emu/unicorn.  Needs macOS with Xcode's
 # command line tools and cmake.

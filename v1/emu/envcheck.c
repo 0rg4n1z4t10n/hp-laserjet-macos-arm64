@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * hpv1-envcheck: what an x86_64 emulator can rely on, on this Mac and in
  * this process.  Built as a CUPS filter, so CI can run it both from a shell
@@ -14,7 +15,7 @@
  *   - whether this process may write and run generated code (JIT)
  *   - whether Unicorn can run x86_64 code here, on memory the host shares
  *
- * Copyright (C) 2026  hp-laserjet-macos-arm64 contributors.  GPL-2.0-or-later.
+ * Copyright (C) 2026  hp-laserjet-macos-arm64 contributors.
  */
 #include <errno.h>
 #include <fcntl.h>

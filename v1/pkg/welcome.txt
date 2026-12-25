@@ -7,4 +7,4 @@ HP's printer programs run translated by Rosetta when Rosetta is installed, and i
 To choose how HP's programs run:   sudo /Library/Printers/hpv1/bin/hpv1-engine auto|rosetta|emulator
 To remove it all:                   sudo /Library/Printers/hpv1/bin/hpv1-uninstall
 
-Free software under the GNU General Public License, version 2: https://github.com/0rg4n1z4t10n/hp-laserjet-macos-arm64
+Free software: the x86_64 emulator, hpv1-x86, is under the GNU General Public License, version 2 (it contains Unicorn); everything else is under the Apache License 2.0. Source: https://github.com/0rg4n1z4t10n/hp-laserjet-macos-arm64

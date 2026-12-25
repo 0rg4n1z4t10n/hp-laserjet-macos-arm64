@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # hpv1-engine - how HP's Intel programs run: show it, or change it.
 #   auto      Rosetta if it is installed, otherwise hpv1-x86 (the default)
 #   rosetta   Rosetta only

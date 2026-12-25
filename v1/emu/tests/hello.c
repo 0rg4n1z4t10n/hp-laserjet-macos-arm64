@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* A small Intel program for hpv1-x86: C library, files, memory, time. */
 #include <stdio.h>
 #include <stdlib.h>

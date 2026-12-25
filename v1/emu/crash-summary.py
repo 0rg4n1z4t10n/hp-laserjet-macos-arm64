@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Print the crashing thread's frames from a macOS crash report (.ips)."""
 import json, sys
 with open(sys.argv[1]) as f:

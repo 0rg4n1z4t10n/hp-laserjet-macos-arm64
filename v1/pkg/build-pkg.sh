@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Build the unsigned v1 installer: dist/hpv1-VERSION.pkg
 # Usage: v1/pkg/build-pkg.sh VERSION HPV1_X86 HPV1_RUN
 #   HPV1_X86, HPV1_RUN: the emulator and the launcher, built for arm64

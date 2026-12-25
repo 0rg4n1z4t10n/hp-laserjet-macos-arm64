@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # hpv1-uninstall - remove HP's drivers that hpv1-setup installed, and hpv1.
 # Printer queues that use HP's printer files stop working; delete them in
 # System Settings > Printers & Scanners first, or add them again with

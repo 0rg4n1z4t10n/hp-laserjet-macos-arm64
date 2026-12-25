@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Signals for Intel handlers: one the program sends itself, one that interrupts a read,
    and one that interrupts a read the handler asks to restart (SA_RESTART). */
 #include <errno.h>

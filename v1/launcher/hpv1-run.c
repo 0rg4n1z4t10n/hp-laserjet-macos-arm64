@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * hpv1-run - stands in for one of HP's Intel-only programs (a CUPS filter
  * or backend) on an Apple silicon Mac, and starts HP's own program:
@@ -17,7 +18,7 @@
  *     rosetta   Rosetta only (fails if it is not installed)
  *     emulator  the emulator only
  *
- * Copyright (C) 2026 the hp-laserjet-macos-arm64 authors.  GPL v2 or later.
+ * Copyright (C) 2026 the hp-laserjet-macos-arm64 authors.
  */
 #include <errno.h>
 #include <limits.h>

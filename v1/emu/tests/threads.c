@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /* Threads that end: create, join, create again, then carry on in the main thread. */
 #include <pthread.h>
 #include <stdio.h>
