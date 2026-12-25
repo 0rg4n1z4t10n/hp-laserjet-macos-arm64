@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # The Swift programs must do exactly what the C ones do.  Runs both on the
 # same input for every printer file and a set of options, and compares the
 # output byte for byte.  Needs macOS (libcups, cupsfilter) and both builds:

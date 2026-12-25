@@ -1,8 +1,9 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Build the unsigned installer: dist/hpjbig-VERSION.pkg
 # Run on macOS after `make swift` (the installer ships the Swift programs).
 set -euo pipefail
-VERSION=${1:-0.1.0}
+VERSION=${1:-$(cat VERSION)}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 B=build
@@ -21,6 +22,8 @@ install -m 0755 $S/rastertohpjbig $S/commandtohpjbig "$P/filter/"
 install -m 0755 $S/hpjbig-firmwared $S/arm2hpdl "$P/libexec/"
 install -m 0755 scripts/hpjbig-get-firmware scripts/hpjbig-update-queues packaging/hpjbig-uninstall $S/hpjbig-wifi "$P/bin/"
 install -m 0644 LICENSE "$P/LICENSE.txt"
+mkdir -p "$P/LICENSES"
+install -m 0644 LICENSES/*.txt "$P/LICENSES/"
 install -m 0644 README.md "$P/README.md"
 touch "$P/firmware/.keep"
 
@@ -28,7 +31,11 @@ touch "$P/firmware/.keep"
 APP="$P/hpjbig Printer Utility.app"
 mkdir -p "$APP/Contents/MacOS"
 install -m 0755 $S/hpjbig-utility "$APP/Contents/MacOS/hpjbig Printer Utility"
-sed "s/@VERSION@/$VERSION/g" packaging/utility-Info.plist > "$APP/Contents/Info.plist"
+# CFBundleVersion is the CI run number: a plain number that grows with every
+# build, so macOS always sees a new build as newer than the installed one.
+BUNDLE_VERSION=${BUNDLE_VERSION:-${BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-1}}}
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUNDLE_VERSION@/$BUNDLE_VERSION/g" \
+    packaging/utility-Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist"
 # Ad-hoc signature over the whole bundle (Apple silicon runs nothing unsigned).
@@ -48,6 +55,10 @@ pkgbuild --analyze --root "$STAGE" "$B/pkg/components.plist" >/dev/null
 i=0
 while plutil -extract "$i" xml1 -o /dev/null "$B/pkg/components.plist" 2>/dev/null; do
     plutil -replace "$i.BundleIsRelocatable" -bool NO "$B/pkg/components.plist"
+    # Replace the app whatever version is installed (older test builds had
+    # higher-looking versions, and Installer kept those).
+    plutil -replace "$i.BundleIsVersionChecked" -bool NO "$B/pkg/components.plist"
+    plutil -replace "$i.BundleOverwriteAction" -string upgrade "$B/pkg/components.plist"
     i=$((i + 1))
 done
 pkgbuild --root "$STAGE" --component-plist "$B/pkg/components.plist" \

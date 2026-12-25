@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # End-to-end test on a Mac with the installer applied: add a real CUPS
 # queue for each PPD that prints to a fake network printer on
 # 127.0.0.1:9100, print tests/testpage.pdf, and check what arrived.
@@ -14,8 +15,9 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 PPDDIR=/Library/Printers/PPDs/Contents/Resources
 FAILS=0
 sudo cupsctl --debug-logging || true
+sudo cupsctl MaxLogSize=0 || true   # keep the whole log: the checks below read it
 
-while read -r model proto ulx uly printer; do
+while read -r model proto ulx uly printer expect; do
     q=hpjbig_${model//-/_}
     cap=$OUT/$model.cap
     : > "$cap"
@@ -25,7 +27,8 @@ while read -r model proto ulx uly printer; do
     gzip -dc "$PPDDIR/hpjbig-$model.ppd.gz" > "$OUT/$model.ppd"
     sudo lpadmin -p "$q" -E -v socket://127.0.0.1:9100 -P "$OUT/$model.ppd"
     sudo cupsenable "$q"
-    lp -d "$q" -t "hpjbig test" tests/testpage.pdf
+    req=$(lp -d "$q" -t "hpjbig test" tests/testpage.pdf); echo "$req"
+    job=${req##*-}; job=${job%% *}
     # wait for the job to leave the queue, noting the alerts CUPS shows
     # for the printer meanwhile (what Print Center shows)
     : > "$OUT/$model.alerts"
@@ -55,18 +58,20 @@ while read -r model proto ulx uly printer; do
     if [ "$printer" = states ]; then
         # The fake printer reported out of paper, cover open, a jam and
         # manual feed before it printed: each must reach CUPS as HP's
-        # driver reported it, and be cleared when the printer is ready.
+        # driver for that model reported it (the reasons in the list
+        # below), and be cleared when the printer is ready.
         sort -u "$OUT/$model.alerts" | sed 's/^/   seen: /'
-        log=$(sudo grep -E "STATE: [+-]|INFO: " /var/log/cups/error_log | grep -vE "firmware|Printer: " | tail -20 || true)
+        # this job's lines only (cupsd may have rotated the log meanwhile)
+        log=$(sudo cat /var/log/cups/error_log.O /var/log/cups/error_log 2>/dev/null | grep -F "[Job $job]" | grep -E "STATE: [+-]|INFO: " | grep -vE "firmware|Printer: " | tail -40 || true)
         echo "$log"
-        for r in media-empty-error cover-open-error media-jam-error media-needed-error; do
+        for r in ${expect//,/ }; do
             if grep -q "STATE: +$r" <<<"$log" && grep -q "$r" "$OUT/$model.alerts"; then
                 echo "PASS: $model showed $r"
             else
                 echo "FAIL: $model did not show $r"; ok=0
             fi
         done
-        if grep -q "STATE: -media-needed-error" <<<"$log" && ! lpstat -l -p "$q" | grep -qE "Alerts:.*-error"; then
+        if grep -q "STATE: -.*-error" <<<"$log" && ! lpstat -l -p "$q" | grep -qE "Alerts:.*-error"; then
             echo "PASS: $model cleared the alerts once the printer was ready"
         else
             echo "FAIL: $model left an alert"; lpstat -l -p "$q"; ok=0
@@ -80,9 +85,9 @@ while read -r model proto ulx uly printer; do
     fi
     sudo lpadmin -x "$q"
 done <<'LIST'
-HP-LaserJet-Pro-P1102w zjs 192 96 states
+HP-LaserJet-Pro-P1102w zjs 192 96 states media-empty-error,cover-open-error,media-jam-error,media-needed-error
 HP-LaserJet-P2035 zjs1 192 96
-HP-LaserJet-P1005 xqx 176 84
+HP-LaserJet-P1005 xqx 176 84 states media-empty-error,cover-open-error,media-jam-error
 LIST
 
 exit $FAILS

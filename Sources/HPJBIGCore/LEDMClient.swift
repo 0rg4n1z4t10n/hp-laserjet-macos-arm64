@@ -1,13 +1,10 @@
-// HP's "LEDM" settings interface: HTTP with XML bodies, used to set up the
-// Wi-Fi of the LaserJet Pro P1100w series and similar printers.  The
-// requests and XML follow HPLIP's base/LedmWifi.py
-// (copyright HP Development Company, L.P.; GPL-2.0-or-later).  This is the
-// part of src/hpjbig-wifi.c that does not touch the system; the transports
-// (TCP and USB) are in the hpjbig-wifi program.
+// SPDX-License-Identifier: Apache-2.0
+
+// HTTP with XML bodies, the way HP's "LEDM" settings interface speaks it:
+// requests, replies and the little XML reading the Wi-Fi setup needs.
 
 import Foundation
 
-public let ledmAdapters = "/IoMgmt/Adapters"
 
 /// Sends a whole HTTP request and returns the raw reply bytes read until
 /// `replyComplete` says the reply is whole, or the timeout passes.  Nil
@@ -131,7 +128,7 @@ public final class LEDMClient {
         self.transport = transport
     }
 
-    func vlog(_ s: String) { if verbose > 0 { log(s) } }
+    public func vlog(_ s: String) { if verbose > 0 { log(s) } }
 
     public func http(_ method: String, _ uri: String, xml: String? = nil, timeout: Int) -> HTTPReply {
         let body = Array((xml ?? "").utf8)
@@ -344,20 +341,71 @@ public struct JoinAttempt {
     public var encryption: String
     public var code: Int
     public var reason: String
+    public init(encryption: String, code: Int, reason: String) {
+        self.encryption = encryption; self.code = code; self.reason = reason
+    }
 }
 
-// MARK: LEDM
+// MARK: LEDM data
 
 public struct WifiAdapter {
     public var name = "", type = "", power = ""
+    public init() {}
 }
 
 public struct WifiNetwork {
     public var ssid = "", mode = "", encryption = "", dbm = "", strength = "", channel = ""
+    public init() {}
 }
 
 public struct WifiStatus {
     public var ssid = "", ip = "", mask = "", gateway = "", method = "", host = ""
+    public var encryption = "", auth = ""     // the saved network's security words
+    public var ipSource = ""                  // where the address was found
+    public init() {}
+}
+
+/// A diagnosis code the printer's Wi-Fi adapter reports (VsaCodes.xml), as
+/// HPLIP's wifi setup reads and shows them.
+public struct VSACode: Equatable {
+    public var rule = "", severity = ""
+    public init(rule: String, severity: String) { self.rule = rule; self.severity = severity }
+    /// HPLIP's explanation for the code (base/strings.py, vsa_NNN), in our
+    /// own words.
+    public var message: String {
+        let n = Int(rule) ?? -1
+        let text: String
+        switch n {
+        case 0: text = "An Ethernet cable is plugged in, which keeps the printer off Wi-Fi."
+        case 1: text = "Your network was found, but an Ethernet cable is plugged in, which keeps the printer off Wi-Fi."
+        case 2: text = "The printer's Wi-Fi radio is off."
+        case 3: text = "The router is not broadcasting its network name."
+        case 4: text = "The printer's Wi-Fi adapter is not working properly (possibly a hardware problem)."
+        case 100: text = "The router may be filtering by MAC or IP address; allow the printer there."
+        case 101: text = "The router's security settings don't match the ones saved in the printer."
+        case 200: text = "The saved network has a router's factory-default name; another router may have the same name."
+        case 201: text = "The printer cannot find the saved network. Is the router on and within reach?"
+        case 202: text = "No other device was found on the ad hoc network."
+        case 203: text = "Check that the network name matches exactly (names are case sensitive)."
+        case 204: text = "The saved network name is empty."
+        case 300, 301, 302, 303: text = "The printer uses a compatibility setting for older Wi-Fi devices."
+        case 400: text = "The Wi-Fi signal is weak (below -85 dBm), so the connection may be unstable."
+        case 401: text = "The network was found, but its signal is too weak (below -85 dBm) to connect."
+        case 500: text = "Several access points share this network name; the printer uses the strongest."
+        case 501: text = "Several access points share this network name, and some have different security settings."
+        case 600: text = "The WEP key doesn't match the router's."
+        case 601: text = "The network uses WEP, but no data has arrived yet. Try again in a few seconds."
+        case 602: text = "The WEP key index doesn't match the router's."
+        case 603: text = "The router wants a WPA password, and the one saved in the printer doesn't match it."
+        case 604: text = "The WEP authentication method is not the default."
+        case 605: text = "The WPA encryption method is not the default."
+        case 606: text = "The WPA authentication method is not the default."
+        default: text = "No description known for this code."
+        }
+        return "\(text) (VSA\(n >= 0 ? String(format: "%03d", n) : rule)\(severity.isEmpty ? "" : ", \(severity)"))"
+    }
+    /// Codes that mean the printer will not connect until the settings change.
+    public var blocksJoining: Bool { [0, 2, 4, 101, 204, 600, 602, 603].contains(Int(rule) ?? -1) }
 }
 
 public enum LEDMError: Error, CustomStringConvertible {
@@ -374,152 +422,50 @@ public enum LEDMError: Error, CustomStringConvertible {
     }
 }
 
-func cut(_ s: String?, _ n: Int) -> String {
+public func cut(_ s: String?, _ n: Int) -> String {
     guard let s = s else { return "" }
     return String(decoding: Array(s.utf8).prefix(n), as: UTF8.self)
 }
 
-extension LEDMClient {
-    public func findWifiAdapter() throws -> WifiAdapter {
-        let r = get(ledmAdapters, timeout: 30)
-        if r.code != 200 { throw LEDMError.noAdapterList(r.code) }
-        let b = r.body
-        var p = 0
-        while let (c, next) = xmlElement(b, p, b.count, "Adapter") {
-            p = next
-            var t = WifiAdapter()
-            t.name = cut(xmlText(b, c.start, c.end, "Name"), 63)
-            t.type = cut(xmlText(b, c.start, c.end, "DeviceConnectivityPortType"), 63)
-            t.power = cut(xmlText(b, c.start, c.end, "Power"), 15)
-            vlog("adapter \(t.name) type \(t.type) power \(t.power)\n")
-            let ty = t.type.lowercased()
-            if ty == "wifiembedded" || ty == "wifiaccessory" {
-                t.name = wordOnly(t.name)
-                return t
-            }
-        }
-        throw LEDMError.noWifiAdapter
+/// The text of the first leaf element, anywhere in `b`, whose local name is
+/// one of `names` (any case) and whose text passes `ok`.
+public func firstLeaf(_ b: [UInt8], _ names: [String], _ ok: (String) -> Bool) -> String? {
+    let want = Set(names.map { $0.lowercased() })
+    var p = 0
+    while let lt = b[p...].firstIndex(of: 60) {          // "<"
+        var q = lt + 1
+        p = q
+        if q < b.count && (b[q] == 47 || b[q] == 63 || b[q] == 33) { continue }
+        let name = q
+        while q < b.count && !isSpace(b[q]) && b[q] != 62 && b[q] != 47 { q += 1 }
+        let colon = b[name..<q].firstIndex(of: 58)
+        let local = String(decoding: b[(colon.map { $0 + 1 } ?? name)..<q], as: UTF8.self).lowercased()
+        guard want.contains(local), let gt = b[q...].firstIndex(of: 62), b[gt - 1] != 47 else { continue }
+        let stop = b[(gt + 1)...].firstIndex(of: 60) ?? b.count
+        let text = String(decoding: b[(gt + 1)..<min(stop, gt + 1 + 100)], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if ok(text) { return text }
     }
+    return nil
+}
 
-    /// Returns false when neither payload was accepted.
-    @discardableResult
-    public func setPower(_ ad: WifiAdapter, _ state: String) -> Bool {
-        let payloads = [
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><io:Adapters xmlns:io=\"http://www.hp.com/schemas/imaging/con/ledm/iomgmt/2008/11/30\" xmlns:dd=\"http://www.hp.com/schemas/imaging/con/dictionaries/1.0/\"><io:Adapter><io:HardwareConfig><dd:Power>\(state)</dd:Power></io:HardwareConfig></io:Adapter></io:Adapters>",
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" ?><io:Adapter xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:io=\"http://www.hp.com/schemas/imaging/con/ledm/iomgmt/2008/11/30\" xmlns:dd=\"http://www.hp.com/schemas/imaging/con/dictionaries/1.0/\" xmlns:wifi=\"http://www.hp.com/schemas/imaging/con/wifi/2009/06/26\"><io:HardwareConfig><dd:Power>\(state)</dd:Power></io:HardwareConfig></io:Adapter>",
-        ]
-        for xml in payloads {
-            let r = http("PUT", "\(ledmAdapters)/\(ad.name)", xml: xml, timeout: 60)
-            if r.code == 200 || r.code == 204 { return true }
-        }
-        return false
-    }
-
-    public func scan(_ ad: WifiAdapter, max: Int = 64) throws -> [WifiNetwork] {
-        let r = get("\(ledmAdapters)/\(ad.name)/WifiNetworks", timeout: 40)
-        if r.code != 200 { throw LEDMError.scanFailed(r.code) }
-        let b = r.body
-        var p = 0
-        var nets: [WifiNetwork] = []
-        while nets.count < max, let (c, next) = xmlElement(b, p, b.count, "WifiNetwork") {
-            p = next
-            var t = WifiNetwork()
-            t.ssid = unhex(xmlText(b, c.start, c.end, "SSID") ?? "")
-            t.mode = wordOnly(cut(xmlText(b, c.start, c.end, "CommunicationMode"), 31))
-            t.encryption = wordOnly(cut(xmlText(b, c.start, c.end, "EncryptionType"), 31))
-            t.dbm = cut(xmlText(b, c.start, c.end, "dBm"), 15)
-            t.strength = cut(xmlText(b, c.start, c.end, "SignalStrength"), 7)
-            t.channel = cut(xmlText(b, c.start, c.end, "Channel"), 7)
-            if !t.ssid.isEmpty { nets.append(t) }
-        }
-        return nets
-    }
-
-    /// The security words of the printer's saved network, if it has one.
-    public func savedSecurity(_ ad: WifiAdapter) -> (encryption: String, auth: String)? {
-        let r = get("\(ledmAdapters)/\(ad.name)/Profiles/Active", timeout: 30)
-        guard r.code == 200, let (c, _) = xmlElement(r.body, 0, r.body.count, "WifiProfile") else { return nil }
-        let e = wordOnly(cut(xmlText(r.body, c.start, c.end, "EncryptionType"), 31))
-        let a = wordOnly(cut(xmlText(r.body, c.start, c.end, "AuthenticationMode"), 31))
-        return e.isEmpty ? nil : (e, a)
-    }
-
-    /// Sends the network settings, trying each spelling of the security the
-    /// printer may want until it accepts one.  Returns the attempts made; the
-    /// last one succeeded when its code is 200 or 204.
-    public func join(_ ad: WifiAdapter, ssid: String, mode: String, security: String,
-                     password: String?) -> [JoinAttempt] {
-        let kind = securityKind(security)
-        let cands = kind == .open ? [(encryption: "none", auth: "open")]
-            : joinCandidates(scanned: security, saved: savedSecurity(ad))
-        var attempts: [JoinAttempt] = []
-        for c in cands {
-            let xml = kind == .open
-                ? LEDMClient.profileXML(ssid: ssid, mode: mode, encryption: "none", password: nil)
-                : LEDMClient.profileXML(ssid: ssid, mode: mode, encryption: c.encryption, password: password ?? "",
-                                        authentication: c.auth)
-            vlog("trying security \(c.encryption)/\(c.auth)\n")
-            let r = http("PUT", "\(ledmAdapters)/\(ad.name)/Profiles/Active", xml: xml, timeout: 60)
-            attempts.append(JoinAttempt(encryption: c.encryption, code: r.code, reason: replyReason(r.body)))
-            // Only a "bad request" is worth another spelling.
-            if r.code == 200 || r.code == 204 || r.code < 400 || r.code >= 500 { break }
-        }
-        return attempts
-    }
-
-    public func status(_ ad: WifiAdapter) -> WifiStatus {
-        var st = WifiStatus()
-        var r = get("\(ledmAdapters)/\(ad.name)/Profiles/Active", timeout: 30)
-        if r.code == 200 {
-            let b = r.body
-            if let (c, _) = xmlElement(b, 0, b.count, "WifiProfile"), let s = xmlText(b, c.start, c.end, "SSID") {
-                st.ssid = unhex(s)
-            }
-            st.ip = cut(xmlText(b, 0, b.count, "IPAddress"), 63)
-            st.mask = cut(xmlText(b, 0, b.count, "SubnetMask"), 63)
-            st.gateway = cut(xmlText(b, 0, b.count, "DefaultGateway"), 63)
-        }
-        r = get("\(ledmAdapters)/\(ad.name)/Protocols", timeout: 30)
-        if r.code == 200 {
-            let b = r.body
-            if let (c, _) = xmlElement(b, 0, b.count, "IPv4Address") {
-                st.ip = cut(xmlText(b, c.start, c.end, "IPv4Address"), 63)
-                st.mask = cut(xmlText(b, c.start, c.end, "SubnetMask"), 63)
-                st.gateway = cut(xmlText(b, c.start, c.end, "DefaultGateway"), 63)
-                st.method = cut(xmlText(b, c.start, c.end, "ConfigMethod"), 31)
-            }
-        }
-        r = get("/IoMgmt/IoConfig.xml", timeout: 30)
-        if r.code == 200 {
-            st.host = cut(xmlText(r.body, 0, r.body.count, "Hostname"), 99)
-        }
-        return st
-    }
-
-    /// The Profiles/Active body for joining a network.  `password` is nil
-    /// for an open network.
-    public static func profileXML(ssid: String, mode: String, encryption: String, password: String?,
-                                  authentication: String? = nil) -> String {
-        let head = "<io:Profile xmlns:io=\"http://www.hp.com/schemas/imaging/con/ledm/iomgmt/2008/11/30\" "
-            + "xmlns:dd=\"http://www.hp.com/schemas/imaging/con/dictionaries/1.0/\" "
-            + "xmlns:wifi=\"http://www.hp.com/schemas/imaging/con/wifi/2009/06/26\" "
-            + "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" "
-            + "xsi:schemaLocation=\"http://www.hp.com/schemas/imaging/con/ledm/iomgmt/2008/11/30 ../../schemas/IoMgmt.xsd "
-            + "http://www.hp.com/schemas/imaging/con/dictionaries/1.0/ ../../schemas/dd/DataDictionaryMasterLEDM.xsd\">"
-            + "<io:AdapterProfile><io:WifiProfile><wifi:SSID>\(tohex(ssid))</wifi:SSID>"
-            + "<wifi:CommunicationMode>\(mode)</wifi:CommunicationMode>"
-        guard let pw = password else {
-            return head + "<wifi:EncryptionType>none</wifi:EncryptionType>"
-                + "<wifi:AuthenticationMode>open</wifi:AuthenticationMode>"
-                + "</io:WifiProfile></io:AdapterProfile></io:Profile>"
-        }
-        let key = "<io:KeyInfo><io:WpaPassPhraseInfo><wifi:RsnEncryption>AESOrTKIP</wifi:RsnEncryption>"
-            + "<wifi:RsnAuthorization>autoWPA</wifi:RsnAuthorization><wifi:PassPhrase>\(tohex(pw))</wifi:PassPhrase>"
-            + "</io:WpaPassPhraseInfo></io:KeyInfo>"
-        return head + "<wifi:EncryptionType>\(encryption)</wifi:EncryptionType>"
-            + "<wifi:AuthenticationMode>\(authentication ?? encryption)</wifi:AuthenticationMode>\(key)"
-            + "</io:WifiProfile></io:AdapterProfile></io:Profile>"
-    }
+/// Looks a name up (HOSTNAME.local goes to Bonjour on macOS); IPv4 only.
+public func lookUpIPv4(_ name: String) -> String? {
+    var hints = addrinfo()
+    hints.ai_family = AF_INET
+    #if canImport(Glibc)
+    hints.ai_socktype = Int32(SOCK_STREAM.rawValue)
+    #else
+    hints.ai_socktype = SOCK_STREAM
+    #endif
+    var res: UnsafeMutablePointer<addrinfo>?
+    guard getaddrinfo(name, nil, &hints, &res) == 0, let first = res else { return nil }
+    defer { freeaddrinfo(res) }
+    var host = [CChar](repeating: 0, count: 64)
+    guard getnameinfo(first.pointee.ai_addr, first.pointee.ai_addrlen, &host, socklen_t(host.count),
+                      nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+    let ip = String(cString: host)
+    return usableIP(ip) ? ip : nil
 }
 
 public func usableIP(_ ip: String) -> Bool {

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * hpjbig-firmwared - send firmware to HP LaserJet P1005/P1006/P1007/P1008/P1009/P1505
  *
@@ -13,10 +14,6 @@
  * Apple's HP printer driver package.
  *
  * Copyright (c) 2026 the hp-laserjet-macos-arm64 authors.
- * This program is free software; you can redistribute it and/or modify it
- * under the terms of the GNU General Public License as published by the
- * Free Software Foundation; either version 2 of the License, or (at your
- * option) any later version.
  */
 
 #include <dispatch/dispatch.h>

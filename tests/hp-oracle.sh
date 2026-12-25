@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Conformance test against HP's own drivers.
 #
 # Runs on an Intel Mac (GitHub's macos-15-intel runner), where HP's original

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 // JBIG (ITU-T T.82) encoder for one bi-level plane, written for these
 // printers: the lowest-resolution layer only, the two-line template,
 // typical prediction, 128 lines per stripe and no adaptive template moves.

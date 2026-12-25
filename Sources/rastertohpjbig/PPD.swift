@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // The PPD calls the filter needs.  Apple's SDK marks libcups's PPD API as
 // deprecated, which Swift treats as unavailable, but CUPS filters still
 // read PPDs this way and libcups still exports these functions.  They are

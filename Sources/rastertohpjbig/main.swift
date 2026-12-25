@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // rastertohpjbig - CUPS raster filter for HP host-based JBIG LaserJets.
 //
 // Swift version of src/rastertohpjbig.c.  libcups is used only to read the
@@ -5,12 +6,11 @@
 // printer's device ID.  Everything else is in HPJBIGCore, in Swift.
 //
 // Copyright (C) 2026 hp-laserjet-macos-arm64 contributors
-// Portions derived from foo2zjs/foo2xqx, Copyright (C) Rick Richardson.
-// GNU General Public License version 2 or later; see COPYING.
 
 import CCups
 import Foundation
 import HPJBIGCore
+import HPJBIGGPL
 
 let version = ProcessInfo.processInfo.environment["HPJBIG_VERSION_OVERRIDE"] ?? hpjbigVersion
 let firmwareDir = "/Library/Printers/hpjbig/firmware"
@@ -100,7 +100,10 @@ var settings = JobSettings()
 settings.load(protocolAttr: ppdAttr("hpjbigProtocol"), firmwareAttr: ppdAttr("hpjbigFirmware"),
               halftoneAttr: ppdAttr("hpjbigHalftone"),
               jobOption: jobOption, option: option)
-msg("DEBUG", "rastertohpjbig \(version): protocol=\(settings.language.name) density=\(settings.density) "
+// How HP's filter for this model reported the printer's state.
+let statusStyle = ppdAttr("hpjbigStatus").flatMap(HPStatusStyle.init(rawValue:))
+    ?? HPStatusStyle.forProtocol(settings.language)
+msg("DEBUG", "rastertohpjbig \(version): protocol=\(settings.language.name) status=\(statusStyle.rawValue) density=\(settings.density) "
     + "economode=\(settings.economode ? 1 : 0) media=\(settings.mediaType) source=\(settings.source)")
 
 // MARK: firmware
@@ -180,7 +183,7 @@ while !canceled() && cupsRasterReadHeader2(ras, &header) != 0 {
     page += 1
     if page == 1 {
         maybeSendFirmware()
-        status = BackChannelStatus.start()
+        status = BackChannelStatus.start(style: statusStyle)
         writer.startDocument(dateTime: dateTime())
         write(writer.take())
     }

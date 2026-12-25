@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // swift-tools-version:5.9
 // The Swift version of the driver and its tools.  The C sources in src/
 // stay as the reference that CI compares these programs against.
@@ -19,19 +20,22 @@ let package = Package(
         .systemLibrary(name: "CCups", path: "Sources/CCups"),
         // Everything that does not talk to the system, in plain Swift.
         .target(name: "HPJBIGCore", path: "Sources/HPJBIGCore"),
-        .executableTarget(name: "rastertohpjbig", dependencies: ["CCups", "HPJBIGCore"],
+        // The code derived from GPL programs (foo2zjs, JBIG-KIT, HPLIP),
+        // kept apart so that only the programs that need it are GPL.
+        .target(name: "HPJBIGGPL", dependencies: ["HPJBIGCore"], path: "Sources/HPJBIGGPL"),
+        .executableTarget(name: "rastertohpjbig", dependencies: ["CCups", "HPJBIGCore", "HPJBIGGPL"],
                           path: "Sources/rastertohpjbig"),
-        .executableTarget(name: "arm2hpdl", dependencies: ["HPJBIGCore"], path: "Sources/arm2hpdl"),
+        .executableTarget(name: "arm2hpdl", dependencies: ["HPJBIGCore", "HPJBIGGPL"], path: "Sources/arm2hpdl"),
         // The two ways to reach a printer's settings (network and USB),
         // shared by the hpjbig-wifi command and the Printer Utility app.
         .target(name: "HPJBIGWifi", dependencies: ["HPJBIGCore"], path: "Sources/HPJBIGWifi",
                 linkerSettings: [.linkedFramework("IOKit"), .linkedFramework("CoreFoundation")]),
-        .executableTarget(name: "hpjbig-wifi", dependencies: ["HPJBIGCore", "HPJBIGWifi"],
+        .executableTarget(name: "hpjbig-wifi", dependencies: ["HPJBIGCore", "HPJBIGGPL", "HPJBIGWifi"],
                           path: "Sources/hpjbig-wifi"),
         // "hpjbig Printer Utility": Wi-Fi setup in a window.  build-pkg.sh
         // wraps it in an .app bundle; Printers & Scanners opens it through
         // the PPDs' *APPrinterUtilityPath.
-        .executableTarget(name: "hpjbig-utility", dependencies: ["HPJBIGCore", "HPJBIGWifi"],
+        .executableTarget(name: "hpjbig-utility", dependencies: ["HPJBIGCore", "HPJBIGGPL", "HPJBIGWifi"],
                           path: "Sources/hpjbig-utility",
                           linkerSettings: [.linkedFramework("SwiftUI"), .linkedFramework("AppKit")]),
         // The CUPS command filter: supply levels for Printers & Scanners.
@@ -39,7 +43,7 @@ let package = Package(
                           path: "Sources/commandtohpjbig"),
         .executableTarget(name: "hpjbig-firmwared", dependencies: ["HPJBIGCore"],
                           path: "Sources/hpjbig-firmwared"),
-        .testTarget(name: "HPJBIGCoreTests", dependencies: ["HPJBIGCore"], path: "Tests/HPJBIGCoreTests"),
+        .testTarget(name: "HPJBIGCoreTests", dependencies: ["HPJBIGCore", "HPJBIGGPL"], path: "Tests/HPJBIGCoreTests"),
     ],
     swiftLanguageVersions: [.v5]
 )

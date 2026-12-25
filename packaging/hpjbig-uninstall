@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Remove the hpjbig HP LaserJet driver.  Printer queues you added with it
 # stay in System Settings; delete them there.
 if [ "$(id -u)" != 0 ]; then

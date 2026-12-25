@@ -1,10 +1,9 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 /*
  * pbmtoraster - test helper: wrap raw PBM (P4) pages into a CUPS raster
  * stream, 1 bit per pixel, black = 1 (CUPS_CSPACE_K).
  *
  *   pbmtoraster XRES YRES PAGEWIDTH_PT PAGEHEIGHT_PT PAGESIZENAME < in.pbm > out.ras
- *
- * GPL-2.0-or-later.
  */
 #include <cups/raster.h>
 #include <ctype.h>

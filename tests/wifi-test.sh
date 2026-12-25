@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Tests hpjbig-wifi against tests/fake-ledm.py over TCP (no printer needed):
 # status, scan (with a 202 and chunked replies), and join, checking the
 # exact profile XML the printer receives.  Runs on Linux and macOS.
@@ -84,10 +85,23 @@ else
     fail "verbose log"; cat "$OUT/verbose.txt"
 fi
 
-echo 'wrong password!' | $W --password-stdin --wait 0 join "Home Network" > /dev/null 2>&1
+# A wrong password: the printer saves it, then reports VSA603 instead of
+# connecting.  join stops once the printer says so twice, before --wait.
+start=$(date +%s)
+echo 'wrong password!' | $W --password-stdin --wait 60 join "Home Network" > "$OUT/wrong.txt" 2>&1
+rc=$?; took=$(( $(date +%s) - start ))
+if [ $rc = 2 ] && [ $took -lt 55 ] && grep -q 'Waiting up to 60 seconds' "$OUT/wrong.txt" \
+    && grep -q 'could not connect to "Home Network"' "$OUT/wrong.txt" \
+    && grep -q "Printer says:  The router wants a WPA password, and the one saved in the printer doesn't match it. (VSA603, critical)" "$OUT/wrong.txt"; then
+    pass "join with a wrong password stops early and shows the printer's reason (${took}s)"
+else
+    fail "join with a wrong password (rc $rc, ${took}s)"; cat "$OUT/wrong.txt"
+fi
 $W status > "$OUT/status-saved.txt" 2>&1
 grep -q 'Network: *Home Network (saved, not connected)' "$OUT/status-saved.txt" \
-    && pass "status: a saved network with no address is not connected" \
+    && grep -q 'Security: *wpa' "$OUT/status-saved.txt" \
+    && grep -q 'Printer says: .*(VSA603, critical)' "$OUT/status-saved.txt" \
+    && pass "status: a saved network with no address is not connected, with the printer's reason" \
     || { fail "status saved, not connected"; cat "$OUT/status-saved.txt"; }
 
 $W --security none --wait 0 join "Cafe Free WiFi" > "$OUT/open.txt" 2>&1
@@ -99,8 +113,21 @@ else
 fi
 
 $W status > "$OUT/status2.txt" 2>&1
-grep -q 'IP address: *192.168.1.57 (DHCPv4)' "$OUT/status2.txt" && grep -q 'Host name: *NPI1A2B3C' "$OUT/status2.txt" \
+grep -q 'IP address: *192.168.1.57 (DHCPv4)' "$OUT/status2.txt" && grep -q 'Host name: *NPI1A2B3C' "$OUT/status2.txt" && grep -q 'Network: *Cafe Free WiFi (connected)' "$OUT/status2.txt" \
     && pass "status after joining" || { fail "status after joining"; cat "$OUT/status2.txt"; }
+
+# Printers report the live address in different places; status finds it in
+# each, and an empty or 0.0.0.0 entry never hides it.
+for layout in profile dyn first-empty; do
+    curl -s -X PUT --data-binary "$layout" "http://127.0.0.1:$PORT/Test/Layout" > /dev/null
+    $W status > "$OUT/status-$layout.txt" 2>&1
+    grep -q 'Network: *Cafe Free WiFi (connected)' "$OUT/status-$layout.txt" \
+        && grep -q 'IP address: *192.168.1.57' "$OUT/status-$layout.txt" \
+        && ! grep -q 'Printer says' "$OUT/status-$layout.txt" \
+        && pass "status finds the address ($layout)" \
+        || { fail "status finds the address ($layout)"; cat "$OUT/status-$layout.txt"; }
+done
+curl -s -X PUT --data-binary protocols "http://127.0.0.1:$PORT/Test/Layout" > /dev/null
 
 [ $FAILS = 0 ] && echo "all wifi tests passed" || echo "$FAILS wifi test(s) failed"
 exit $FAILS

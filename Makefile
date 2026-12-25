@@ -1,5 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
 # hp-laserjet-macos-arm64
-VERSION ?= 0.1.0
+# VERSION holds the release number; CI builds add -dev.N (BUILD_NUMBER=N).
+VERSION ?= $(shell cat VERSION)$(if $(BUILD_NUMBER),-dev.$(BUILD_NUMBER),)
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -Wno-unused-parameter
 UNAME := $(shell uname -s)
@@ -13,17 +15,24 @@ CFLAGS += -Wno-deprecated-declarations
 LIBS = -lcups -lm
 endif
 
-JBIG = third_party/jbigkit/jbig.c third_party/jbigkit/jbig_ar.c
-TOOLS = third_party/foo2zjs-tools
 BUILD = build
+# foo2zjs (with JBIG-KIT) at a pinned commit, downloaded by the build.
+TOOLS = $(BUILD)/foo2zjs
+JBIG = $(TOOLS)/jbig.c $(TOOLS)/jbig_ar.c
 
 all: $(BUILD)/rastertohpjbig $(BUILD)/arm2hpdl $(BUILD)/hpjbig-wifi
 
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/rastertohpjbig: src/rastertohpjbig.c src/hp-halftone.h $(JBIG) | $(BUILD)
-	$(CC) $(ARCHFLAGS) $(CFLAGS) -DHPJBIG_VERSION='"$(VERSION)"' -Ithird_party/jbigkit -o $@ src/rastertohpjbig.c $(JBIG) $(LIBS)
+$(TOOLS)/.fetched: third_party/fetch-foo2zjs.sh third_party/foo2zjs.patch | $(BUILD)
+	./third_party/fetch-foo2zjs.sh $(TOOLS)
+	touch $@
+
+$(JBIG) $(TOOLS)/arm2hpdl.c $(TOOLS)/zjsdecode.c $(TOOLS)/xqxdecode.c: $(TOOLS)/.fetched
+
+$(BUILD)/rastertohpjbig: src/rastertohpjbig.c src/raster.c src/raster.h src/hp-halftone.h $(JBIG) | $(BUILD)
+	$(CC) $(ARCHFLAGS) $(CFLAGS) -DHPJBIG_VERSION='"$(VERSION)"' -I$(TOOLS) -o $@ src/rastertohpjbig.c src/raster.c $(JBIG) $(LIBS)
 
 $(BUILD)/arm2hpdl: $(TOOLS)/arm2hpdl.c | $(BUILD)
 	$(CC) $(ARCHFLAGS) -O2 -w -o $@ $<
@@ -33,8 +42,8 @@ WIFILIBS = -framework IOKit -framework CoreFoundation
 else
 WIFILIBS =
 endif
-$(BUILD)/hpjbig-wifi: src/hpjbig-wifi.c | $(BUILD)
-	$(CC) $(ARCHFLAGS) $(CFLAGS) -o $@ $< $(WIFILIBS)
+$(BUILD)/hpjbig-wifi: src/hpjbig-wifi.c src/ledm.c src/wifi.h | $(BUILD)
+	$(CC) $(ARCHFLAGS) $(CFLAGS) -o $@ src/hpjbig-wifi.c src/ledm.c $(WIFILIBS)
 
 ifeq ($(UNAME),Darwin)
 $(BUILD)/hpjbig-firmwared: src/hpjbig-firmwared.c | $(BUILD)
@@ -44,10 +53,10 @@ endif
 
 # Test-only decoders (native arch is enough)
 $(BUILD)/zjsdecode: $(TOOLS)/zjsdecode.c $(JBIG) | $(BUILD)
-	$(CC) -O2 -w -I$(TOOLS) -Ithird_party/jbigkit -o $@ $< $(JBIG)
+	$(CC) -O2 -w -I$(TOOLS) -o $@ $< $(JBIG)
 
 $(BUILD)/xqxdecode: $(TOOLS)/xqxdecode.c $(JBIG) | $(BUILD)
-	$(CC) -O2 -w -I$(TOOLS) -Ithird_party/jbigkit -o $@ $< $(JBIG)
+	$(CC) -O2 -w -I$(TOOLS) -o $@ $< $(JBIG)
 
 decoders: $(BUILD)/zjsdecode $(BUILD)/xqxdecode
 
@@ -62,7 +71,7 @@ SWIFT_ARCHS ?= --arch arm64 --arch x86_64
 SWIFT_TOOLS = rastertohpjbig commandtohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared hpjbig-utility
 swift: | $(BUILD)
 	@grep -q '"$(VERSION)"' Sources/HPJBIGCore/Version.swift || \
-	  printf '// Set by the Makefile from VERSION.\npublic let hpjbigVersion = "%s"\n' '$(VERSION)' > Sources/HPJBIGCore/Version.swift
+	  printf '// SPDX-License-Identifier: Apache-2.0\n// Set by the Makefile from VERSION.\npublic let hpjbigVersion = "%s"\n' '$(VERSION)' > Sources/HPJBIGCore/Version.swift
 	swift build -c release $(SWIFT_ARCHS)
 	mkdir -p $(SWIFT_OUT)
 	bin=$$(swift build -c release $(SWIFT_ARCHS) --show-bin-path); \

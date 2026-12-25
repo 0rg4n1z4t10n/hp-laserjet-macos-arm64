@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 name: CI
 
 on:
@@ -6,22 +7,62 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  # A release made by hand on GitHub's Releases page (tag vX.Y.Z) is
+  # filled in too.  Normally there is no need: see the plan job.
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 env:
-  # Every build gets its own version, shown in Printers & Scanners
-  # ("Driver Version") so a tester can tell which build a printer uses.
-  VERSION: 0.2.${{ github.run_number }}
   # Reference implementation for the golden tests.
   FOO2ZJS_SHA: 3bab462024694eb292d9f6a9ea8db97c9db9a342
 
 jobs:
+  # Whether this run publishes a release.  A push to master whose VERSION
+  # has no GitHub release yet builds the plain version and publishes it
+  # (GitHub Actions makes the tag and the release by itself); so does a
+  # vX.Y.Z tag or a release made by hand.  Every other run builds
+  # VERSION-dev.N, shown in Printers & Scanners ("Driver Version") so a
+  # tester can tell which build a printer uses.
+  plan:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.p.outputs.release }}
+      tag: ${{ steps.p.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          tag=v$(cat VERSION)
+          release=false
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            push:refs/tags/v*) release=true; tag=$GITHUB_REF_NAME ;;
+            release:*) release=true; tag=$RELEASE_TAG ;;
+            push:refs/heads/master)
+              if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > /dev/null 2> err.txt; then
+                echo "$tag is already released"
+              elif grep -q 'HTTP 404' err.txt; then
+                echo "$tag has no release yet: this run publishes it"; release=true
+              else
+                cat err.txt; exit 1
+              fi ;;
+          esac
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build-test:
     # Never run on a private copy of this repository (Actions minutes on
     # private repositories are billed).
     if: ${{ !github.event.repository.private }}
+    needs: plan
+    env:
+      BUILD_NUMBER: ${{ needs.plan.outputs.release != 'true' && github.run_number || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -74,7 +115,25 @@ jobs:
           PLIST
           sudo launchctl bootstrap system /Library/LaunchDaemons/hpjbig.get-firmware.plist
           sudo launchctl print system/hpjbig.get-firmware > /dev/null
+          # An older test build of the Wi-Fi app with a higher-looking version:
+          # the installer must replace it.
+          old="/Library/Printers/hpjbig/hpjbig Printer Utility.app/Contents"
+          sudo mkdir -p "$old/MacOS"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>hpjbig.printer-utility</string>' \
+            '<key>CFBundleName</key><string>hpjbig Printer Utility</string>' \
+            '<key>CFBundleExecutable</key><string>hpjbig Printer Utility</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string>' \
+            '<key>CFBundleShortVersionString</key><string>0.2.9</string>' \
+            '<key>CFBundleVersion</key><string>9.9.9</string></dict></plist>' | sudo tee "$old/Info.plist" > /dev/null
+          echo old | sudo tee "$old/MacOS/hpjbig Printer Utility" "$old/old-marker" > /dev/null
           sudo installer -pkg dist/*.pkg -target /
+          [ ! -e "$old/old-marker" ] || { echo "the old Wi-Fi app was not replaced"; exit 1; }
+          v=$(plutil -extract CFBundleVersion raw "$old/Info.plist")
+          sv=$(plutil -extract CFBundleShortVersionString raw "$old/Info.plist")
+          echo "app version $sv ($v)"
+          [ "$v" = "$GITHUB_RUN_NUMBER" ] && [ "$sv" = "$(cat VERSION)${BUILD_NUMBER:+-dev.$BUILD_NUMBER}" ] \
+            || { echo "the Wi-Fi app has the wrong version"; exit 1; }
           if [ -e /Library/LaunchDaemons/hpjbig.get-firmware.plist ] \
               || sudo launchctl print system/hpjbig.get-firmware > /dev/null 2>&1; then
             echo "the old firmware job is still there"; exit 1
@@ -122,6 +181,7 @@ jobs:
           n=$(grep -c "getting the printer firmware" /Library/Logs/hpjbig-get-firmware.log)
           [ "$n" = 1 ] || { echo "the reinstall downloaded the firmware again ($n)"; exit 1; }
           sudo cat /etc/cups/ppd/hpjbig_old.ppd > now.ppd
+          VERSION=$(cat VERSION)${BUILD_NUMBER:+-dev.$BUILD_NUMBER}
           grep "^\*FileVersion: \"$VERSION\"" now.ppd
           grep '^\*cupsCommands: "ReportLevels"' now.ppd
           grep '^\*APPrinterUtilityPath' now.ppd
@@ -187,6 +247,9 @@ jobs:
     # The Swift version of the programs, checked byte for byte against the
     # C version (the reference) for every printer file.
     if: ${{ !github.event.repository.private }}
+    needs: plan
+    env:
+      BUILD_NUMBER: ${{ needs.plan.outputs.release != 'true' && github.run_number || '' }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -285,3 +348,51 @@ jobs:
       - uses: actions/checkout@v4
       - run: make build/arm2hpdl
       - run: ./scripts/inventory-hp-package.sh
+
+  # Publishes the installer that build-test made and tested on macOS 15 as
+  # the GitHub release vX.Y.Z (see the plan job), with release-notes/vX.Y.Z.md
+  # when there is one.
+  release:
+    if: ${{ needs.plan.outputs.release == 'true' && !github.event.repository.private }}
+    needs: [plan, build-test, swift]
+    runs-on: ubuntu-latest
+    concurrency: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches VERSION
+        run: |
+          [ "$TAG" = "v$(cat VERSION)" ] || { echo "tag $TAG but VERSION is $(cat VERSION)"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: hpjbig-installer
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          pkg=dist/hpjbig-$(cat VERSION).pkg
+          test -f "$pkg"
+          shasum -a 256 "$pkg" | sed 's|dist/||' > dist/SHA256SUMS.txt
+          notes=(--generate-notes)
+          [ -s "release-notes/$TAG.md" ] && notes=(--notes-file "release-notes/$TAG.md")
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # Made by hand on the Releases page, or by an earlier push.  A
+            # later push to master with the same VERSION leaves it alone.
+            if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/master ]; then
+              echo "$TAG was released meanwhile; nothing to do"; exit 0
+            fi
+            gh release upload "$TAG" "$pkg" dist/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --title "hpjbig $(cat VERSION)" "${notes[@]}"
+          elif [ "$GITHUB_REF" = "refs/tags/$TAG" ]; then
+            gh release create "$TAG" "$pkg" dist/SHA256SUMS.txt --title "hpjbig $(cat VERSION)" \
+              "${notes[@]}" --verify-tag
+          else
+            # GitHub makes the tag on this commit.
+            gh release create "$TAG" "$pkg" dist/SHA256SUMS.txt --title "hpjbig $(cat VERSION)" \
+              "${notes[@]}" --target "$GITHUB_SHA"
+          fi

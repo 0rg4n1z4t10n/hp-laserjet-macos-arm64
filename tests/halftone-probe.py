@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Measure how a driver halftones flat grays.
 
 Usage: halftone-probe.py LAYOUT.json LABEL IMAGE BPP [LABEL IMAGE BPP ...]

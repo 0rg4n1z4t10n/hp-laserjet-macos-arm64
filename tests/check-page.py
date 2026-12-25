@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Check a decoded page of tests/testpage.pdf.
 
 Usage: check-page.py PAGE_IMAGE PAGE_NUMBER ULX ULY

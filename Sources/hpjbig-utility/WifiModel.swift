@@ -1,10 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
 // The work behind the Printer Utility window: the same LEDM requests as the
 // hpjbig-wifi command (status, scan, join), run off the main thread.
 //
-// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+// Copyright (C) 2026 hpjbig contributors.
 
 import Foundation
 import HPJBIGCore
+import HPJBIGGPL
 import HPJBIGWifi
 
 struct NetworkRow: Identifiable, Hashable {

@@ -1,5 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
 import XCTest
 @testable import HPJBIGCore
+@testable import HPJBIGGPL
 
 final class CoreTests: XCTestCase {
     func testFirmwareChoice() {
@@ -120,14 +122,14 @@ final class StatusTests: XCTestCase {
         XCTAssertEqual(msgs[0].code, 41101)
         XCTAssertEqual(msgs[0].display, "Load paper")
         // HP's driver called 411xx "manual feed" and set media-needed.
-        XCTAssertEqual(tr.handle(msgs[0]), ["INFO: Load paper in the printer (manual feed).", "STATE: +media-needed-error"])
+        XCTAssertEqual(tr.handle(msgs[0]), ["INFO: Manual feed: load paper in the manual feed tray and press the Go button.", "STATE: +media-needed-error"])
         XCTAssertTrue(tr.stopped)
         // Out of paper next: HP cleared the old reason and set the new one.
         let out = split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=41002\r\n\u{0c}".utf8))
-        XCTAssertEqual(tr.handle(out[0]), ["INFO: The printer is out of paper.", "STATE: -media-needed-error", "STATE: +media-empty-error"])
+        XCTAssertEqual(tr.handle(out[0]), ["INFO: Out of paper or misfeed: add or reload paper and press the Go button.", "STATE: -media-needed-error", "STATE: +media-empty-error"])
         XCTAssertEqual(tr.handle(out[0]), [])
         let ready = split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=10023\r\nDISPLAY=\"Printing\"\r\nONLINE=TRUE\r\n\u{0c}".utf8))
-        XCTAssertEqual(tr.handle(ready[0]), ["INFO: Ready", "STATE: -media-empty-error"])
+        XCTAssertEqual(tr.handle(ready[0]), ["INFO: Printer ready", "STATE: -media-empty-error"])
         XCTAssertFalse(tr.stopped)
         let end = split.feed(Array("@PJL USTATUS JOB\r\nEND\r\nNAME=\"\"\r\nPAGES=1\r\n\u{0c}".utf8))
         XCTAssertEqual(tr.handle(end[0]), [])
@@ -139,7 +141,7 @@ final class StatusTests: XCTestCase {
         var tr = PJLStateTracker()
         var split = PJLReplySplitter()
         let m = split.feed(Array("garbage@PJL INFO STATUS\nCODE=42000\nONLINE=FALSE\n\u{0c}".utf8))
-        XCTAssertEqual(tr.handle(m[0]), ["INFO: Paper jam where the paper goes in.", "STATE: +media-jam-error"])
+        XCTAssertEqual(tr.handle(m[0]), ["INFO: Paper jam where the paper goes in: remove the jammed paper and close the print cartridge door.", "STATE: +media-jam-error"])
         XCTAssertEqual(tr.clearAll(), ["STATE: -media-jam-error"])
         XCTAssertEqual(pjlCondition(10001), .ready)
         // HP's table, code by code.
@@ -154,8 +156,54 @@ final class StatusTests: XCTestCase {
         XCTAssertEqual(pjlCondition(10006), .warning("toner-low"))
         for (_, c) in hpStatusTable where c != "PrinterReady" {
             XCTAssertNotNil(hpStateReasons[c], c)
-            XCTAssertNotNil(hpConditionMessages[c], c)
+            XCTAssertEqual(hpConditionMessages[c] == nil, c == "DoorOpen", c)
         }
+    }
+
+    func testHPZJSReasons() {
+        // rasterToHPZJS's printerStateReasonsForCode:, code by code.
+        XCTAssertEqual(hpzjsReasons(10006), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(10200), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(10212), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(10204), ["other", "com.hp.10204"])
+        XCTAssertEqual(hpzjsReasons(10309), ["toner-empty-error"])
+        XCTAssertEqual(hpzjsReasons(40021), ["cover-open-error"])
+        XCTAssertEqual(hpzjsReasons(40022), ["media-jam-error"])
+        XCTAssertEqual(hpzjsReasons(40038), ["toner-empty-error"])
+        XCTAssertEqual(hpzjsReasons(40203), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(40310), ["toner-empty-error"])
+        XCTAssertEqual(hpzjsReasons(40807), ["toner-low-warning"])
+        XCTAssertEqual(hpzjsReasons(40900), ["toner-empty-error"])
+        XCTAssertEqual(hpzjsReasons(40600), ["other-error", "com.hp.40600-error"])
+        XCTAssertEqual(hpzjsReasons(41002), ["media-empty-error"])
+        XCTAssertEqual(hpzjsReasons(41101), ["media-empty-error"])
+        XCTAssertEqual(hpzjsReasons(42000), ["media-jam-error"])
+        XCTAssertEqual(hpzjsReasons(44005), ["media-jam-error"])
+        XCTAssertEqual(hpzjsReasons(25000), ["other-warning", "com.hp.25000-warning"])
+        XCTAssertEqual(hpzjsReasons(50007), ["other", "com.hp.50007"])
+    }
+
+    func testHPZJSTracker() {
+        var tr = PJLStateTracker(style: .hpzjs)
+        var split = PJLReplySplitter()
+        func dev(_ code: Int) -> PJLMessage {
+            split.feed(Array("@PJL USTATUS DEVICE\r\nCODE=\(code)\r\n\u{0c}".utf8))[0]
+        }
+        // Reasons add up: HP didn't clear one when the next came.
+        XCTAssertEqual(tr.handle(dev(10006)), ["STATE: +toner-low-warning"])
+        XCTAssertFalse(tr.stopped)
+        XCTAssertEqual(tr.handle(dev(41002)), ["STATE: +media-empty-error"])
+        XCTAssertTrue(tr.stopped)
+        XCTAssertEqual(tr.handle(dev(40021)), ["STATE: +cover-open-error"])
+        XCTAssertEqual(tr.handle(dev(41101)), [])
+        // Ready clears the errors, not the warning.
+        XCTAssertEqual(tr.handle(dev(10023)), ["STATE: -cover-open-error,media-empty-error"])
+        XCTAssertFalse(tr.stopped)
+        XCTAssertEqual(tr.handle(dev(10002)), ["STATE: +com.hp.10002,other"])
+        // The end of the job clears everything.
+        XCTAssertEqual(tr.clearAll(), ["STATE: -com.hp.10002,other,toner-low-warning"])
+        XCTAssertEqual(HPStatusStyle.forProtocol(.xqx), .hpzjs)
+        XCTAssertEqual(HPStatusStyle.forProtocol(.zjs), .p1100)
     }
 
     func testSupplies() {

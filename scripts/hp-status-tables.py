@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 # Prints the status tables of HP's rastertozjs filter (P1100/P1560/P1600 and
 # M1130/M1210 families): which PJL status codes it reported, under which
 # message key, and which CUPS printer-state-reason each key set.  Run in CI
@@ -7,7 +8,7 @@
 #
 # Usage: hp-status-tables.py PROGRAM
 #
-# Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+# Copyright (C) 2026 hpjbig contributors.
 
 import struct
 import sys

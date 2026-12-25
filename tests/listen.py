@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Stand-in for a network printer: accept connections on 127.0.0.1:PORT
 and append everything received to OUT, for SECONDS seconds at most.
 

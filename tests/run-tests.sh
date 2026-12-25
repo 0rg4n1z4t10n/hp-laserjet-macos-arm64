@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
 # Tests for rastertohpjbig.  Run from the repository root after `make all decoders`.
 #
 #  1. Golden tests: the filter's output must be byte-identical to foo2zjs /

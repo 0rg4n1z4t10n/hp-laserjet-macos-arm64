@@ -13,8 +13,9 @@ no HP software is needed.
 
 > [!WARNING]
 > **Use this at your own risk.** This is unofficial free software, provided
-> "as is", without warranty of any kind, as sections 11 and 12 of the GNU
-> GPL version 2 (in [`LICENSE`](LICENSE)) say. The author and contributors
+> "as is", without warranty of any kind, as the licences say (sections 7
+> and 8 of the Apache License 2.0 in [`LICENSE`](LICENSE), sections 15 and
+> 16 of the GNU GPL version 3 in [`LICENSES/`](LICENSES)). The author and contributors
 > are not responsible for any damage or loss that comes from using it,
 > including a printer that stops working ("bricked") or is damaged, wasted
 > paper or toner, lost work, or a printer setting you can't undo.
@@ -36,8 +37,8 @@ no HP software is needed.
 > HP, LaserJet and Apple are trademarks of their owners. This project is
 > not made, endorsed or supported by HP or Apple. If you aren't comfortable
 > with these risks, use HP's or Apple's supported options instead. This
-> notice is a plain-language summary, not legal advice; the licence in
-> `LICENSE` is what applies.
+> notice is a plain-language summary, not legal advice; the licences (see
+> [Licence](#licence)) are what applies.
 
 | Printer | Language | Notes |
 | --- | --- | --- |
@@ -104,11 +105,12 @@ utility did for the P1100w series. The rest is left out:
 3. Add the printer in **System Settings > Printers & Scanners > Add Printer**:
    - **USB:** pick the printer in the list.
    - **P1102w over Wi-Fi:** choose the **IP** tab, enter the printer's IP
-     address, and set **Protocol** to **HP Jetdirect – Socket**.
+     address, and set **Protocol** to **HP Jetdirect – Socket**. (Many P1102w
+     printers also do AirPrint on their own, with no driver.)
 
    Then, under **Use**, choose **Select Software…** and pick the entry that
    ends in **hpjbig** (for example "HP LaserJet Professional P1102w, hpjbig
-   0.2.40"). If macOS picked another driver by itself, remove the printer and
+   0.0.1-dev.52"). If macOS picked another driver by itself, remove the printer and
    add it again this way.
 4. Print a test page.
 
@@ -118,7 +120,8 @@ Install the newer `.pkg` the same way. Printers that already use an hpjbig
 driver are moved to the new version by the installer, keeping their
 settings (paper size, density and so on); nothing needs to be removed or
 added again. To check, open the printer's queue, click the **i** button and
-look at **Driver Version**: each build has its own number. The same update
+look at **Driver Version**: each build has its own number (a release such
+as `0.0.1`, or `0.0.1-dev.N` for build N of the next one). The same update
 can be run by hand, or previewed with `-n`:
 
 ```
@@ -187,7 +190,10 @@ Settings panes use (PreferencePanes) is deprecated by Apple.
 /Library/Printers/hpjbig/bin/hpjbig-wifi status               # network and IP address
 ```
 
-The printer only sees 2.4 GHz networks. Once it has an address, unplug USB
+The printer only sees 2.4 GHz networks, and can take up to 2 minutes to
+connect. If it saves the network but doesn't connect, `status` shows the
+printer's own reason (for example a password that doesn't match, or a
+network it can't find). Once it has an address, unplug USB
 and add it over Wi-Fi as in step 3 above. The printer's Wireless button also
 joins a router that supports WPS push-button setup.
 
@@ -218,19 +224,31 @@ paper source, print density 1–5, EconoMode (toner saving) and halftoning:
 
 ## Printer status and supply levels
 
-- **Out of paper, paper jam, door open:** while a job prints, the driver
-  reads the status the printer sends back (as HP's driver did) and macOS
-  shows it on the job, for example "Out of paper". The job carries on by
-  itself once you load paper. The driver waits for the printer to say the
-  job is done, so a problem on the last page shows up too.
+- **Out of paper, paper jam, door open, toner:** while a job prints, the
+  driver reads the status the printer sends back and sets the same printer
+  states HP's driver set for that model, so Print Center shows the same
+  alerts, for example "Out of paper". HP had two sets of rules, and the
+  driver follows the one HP used for each model:
+  - P1100, P1560, P1600 series and the M1130/M1210 MFPs: out of paper,
+    manual feed or manual duplex (load paper), cover open or cartridge
+    missing, paper jam, and internal engine errors, each with HP's message.
+    A new state replaces the one before it.
+  - P1005 to P1009, P1505, M1005, M1120, P2014, 1022, M1319f, P2035: out
+    of paper, paper jam, cover open, toner low and toner out, plus HP's
+    "other" alerts for codes it didn't name. States add up until the
+    printer says it's ready again.
+
+  The job carries on by itself once you fix the problem. The driver waits
+  for the printer to say the job is done, so a problem on the last page
+  shows up too. These states were checked in CI against a simulated
+  printer that reports them; see `tests/listen.py`.
 - **Toner level:** for the P1100, P1560 and P1600 series and the
   M1130/M1210 MFPs, Printers & Scanners > the printer > Options & Supplies >
   Supply Levels shows the toner left, read from the printer the way HP's
   driver did. Many third-party cartridges don't report a level; macOS then
   shows it as unknown. To see what the printer says, run
   `/Library/Printers/hpjbig/filter/commandtohpjbig --report -v` with the
-  printer on USB. A printer added before this version needs to be deleted
-  and added again for this.
+  printer on USB.
 - The P1005 family and the other models don't report supply levels yet.
 
 ## Remove
@@ -278,9 +296,12 @@ memory-safe. They live in `Sources/`:
   Its two transports are in `Sources/HPJBIGWifi/`, shared with
   `hpjbig Printer Utility` (`Sources/hpjbig-utility/`, SwiftUI), the same
   setup in a window.
-- `HPJBIGCore`: the shared, pure Swift part (JBIG, ZjStream/XQX, paper
-  sizes, dithering, firmware wrapping, the printer's web-service replies),
-  with unit tests in `Tests/`.
+- `HPJBIGCore`: the shared, pure Swift part (job settings, dithering, which
+  printers need firmware, HTTP and the printer's web-service replies,
+  printer status), with unit tests in `Tests/`.
+- `HPJBIGGPL`: the Swift code that comes from foo2zjs, JBIG-KIT and HPLIP
+  (ZjStream/XQX, paper sizes and page geometry, JBIG, firmware wrapping,
+  the LEDM Wi-Fi requests), kept apart because it is GPL (see Licence).
 
 The Swift code calls C only through Apple's system libraries: libcups for
 the raster, PPD options and the backend side channel (`Sources/CCups`; the
@@ -288,9 +309,11 @@ PPD calls are looked up by name because Apple's SDK hides them from Swift),
 IOKit for USB in `hpjbig-wifi`, and posix_spawn and XPC in the firmware
 helper.
 
-`src/` and `third_party/` hold the first version in C. It is no longer
-installed; the tests use it as the reference that the Swift programs must
-match byte for byte. `ppd/` holds the printer descriptions, generated by
+`src/` holds the first version in C. It is no longer installed; the tests
+use it as the reference that the Swift programs must match byte for byte.
+The C build downloads foo2zjs (with JBIG-KIT) at a pinned commit and checks
+its checksum (`third_party/fetch-foo2zjs.sh`), then applies our changes in
+`third_party/foo2zjs.patch`. `ppd/` holds the printer descriptions, generated by
 `scripts/gen-ppds.py`.
 
 ## Building and testing
@@ -327,8 +350,7 @@ P1006 owners are welcome.
 ## Credits
 
 This driver stands on the work of these projects. Everything taken from
-them stays under their licences, and this project is GPL so it can include
-it.
+them stays under their licences (see Licence).
 
 - **foo2zjs and foo2xqx** by Rick Richardson and contributors,
   https://github.com/OpenPrinting/foo2zjs (originally
@@ -336,29 +358,28 @@ it.
   these printers have worked on Linux for years, and it is the reference
   for their printer languages. From it come:
   - the ZjStream (`-z1` and `-z2`) and XQX stream layouts, the PJL job
-    header, the paper codes and the page clipping, in `src/rastertohpjbig.c`
-    and their Swift port in `Sources/HPJBIGCore/Stream.swift`,
-    `Sources/HPJBIGCore/Page.swift` and `Sources/rastertohpjbig/`;
+    header, the paper and media codes and the page clipping, in
+    `src/rastertohpjbig.c` and their Swift port in
+    `Sources/HPJBIGGPL/Stream.swift` and `Sources/HPJBIGGPL/Page.swift`;
   - `arm2hpdl`, which adds HP's download header to bare firmware images:
-    the original in `third_party/foo2zjs-tools/arm2hpdl.c` and its Swift
-    port in `Sources/arm2hpdl/` and `Sources/HPJBIGCore/Firmware.swift`;
-  - the test decoders `zjsdecode` and `xqxdecode` in
-    `third_party/foo2zjs-tools/` (with two small local changes, listed in
-    that folder's README);
+    the original, built from the downloaded foo2zjs, and its Swift port in
+    `Sources/arm2hpdl/` and `Sources/HPJBIGGPL/Firmware.swift`;
+  - the test decoders `zjsdecode` and `xqxdecode`, built from the
+    downloaded foo2zjs with two small changes (`third_party/foo2zjs.patch`);
   - the golden tests, which check our output byte for byte against foo2zjs
     and foo2xqx built from that repository.
 - **JBIG-KIT** by Markus Kuhn, https://www.cl.cam.ac.uk/~mgk25/jbigkit/,
   GNU GPL version 2 or later. Every page these printers get is
-  JBIG-compressed with it. `third_party/jbigkit/` holds the unchanged C
-  sources (from the copy in foo2zjs), used by the C version and the
-  decoders; `Sources/HPJBIGCore/JBIG.swift` is a Swift port of the parts of
+  JBIG-compressed with it. The C version and the decoders use it unchanged,
+  from the copy in the downloaded foo2zjs; `Sources/HPJBIGGPL/JBIG.swift`
+  is a Swift port of the parts of
   JBIG-KIT's encoder these printers use, and gives the same bytes.
 - **HPLIP**, HP's Linux Imaging and Printing project, (c) HP Development
   Company, L.P., https://developers.hp.com/hp-linux-imaging-and-printing.
-  The Wi-Fi setup (`src/hpjbig-wifi.c`, and its Swift port in
-  `Sources/hpjbig-wifi/` and `Sources/HPJBIGCore/LEDM.swift`) follows the
-  requests, XML and retries of HPLIP's `base/LedmWifi.py` (by Shunmugaraj
-  K., GNU GPL version 2 or later), and the USB interfaces it tries are the
+  The Wi-Fi setup's LEDM requests (`src/ledm.c`, and its Swift port in
+  `Sources/HPJBIGGPL/LEDM.swift`) follow the requests and XML of HPLIP's
+  `base/LedmWifi.py` (by Shunmugaraj K., GNU GPL version 2 or later), and
+  the USB interfaces it tries are the
   ones HPLIP's `hpmud` uses. HPLIP's model list (`models.dat`) told us which
   printers have Wi-Fi and which need firmware sent to them.
 - **CUPS** (Apple and OpenPrinting, Apache License 2.0) is the printing
@@ -374,8 +395,43 @@ it.
 
 ## Licence
 
-GPL version 2 or later (see `LICENSE`), as the projects it derives from
-(see Credits). HP's firmware is not included and is not covered by this
-licence.
+The project is under the Apache License 2.0 ([`LICENSE`](LICENSE)), except
+the files that come from GPL projects (see Credits), which keep their GNU
+GPL version 2 or later ([`LICENSES/GPL-2.0-or-later.txt`](LICENSES/GPL-2.0-or-later.txt)).
+Each file says which in its `SPDX-License-Identifier` line. The GPL files are:
+
+- `Sources/HPJBIGGPL/` (all of it) and `Sources/arm2hpdl/main.swift`;
+- `src/rastertohpjbig.c` and `src/ledm.c`;
+- `third_party/foo2zjs.patch`, and the foo2zjs and JBIG-KIT sources the C
+  build downloads.
+
+Everything else, including the PPDs, scripts, tests and documentation, is
+Apache-2.0.
+
+A program that contains GPL code as well as Apache-2.0 code can only be
+shipped under the GNU GPL version 3 or later
+([`LICENSES/GPL-3.0-or-later.txt`](LICENSES/GPL-3.0-or-later.txt)), because
+the Apache License 2.0 works with version 3 of the GPL but not version 2,
+and the GPL parts allow "version 2 or later". So in the installer:
+
+| Program | Licence |
+| --- | --- |
+| `rastertohpjbig` (the filter) | GPL-3.0-or-later |
+| `arm2hpdl` | GPL-3.0-or-later |
+| `hpjbig-wifi` | GPL-3.0-or-later |
+| `hpjbig Printer Utility` | GPL-3.0-or-later |
+| `commandtohpjbig` (supply levels) | Apache-2.0 |
+| `hpjbig-firmwared` | Apache-2.0 |
+| scripts and PPDs | Apache-2.0 |
+
+The installer package as a whole is a collection of these programs, each
+under its own licence; it installs `LICENSE.txt` and `LICENSES/` next to
+them. The C reference programs built from `src/` follow the same rule:
+`rastertohpjbig` and `hpjbig-wifi` are GPL-3.0-or-later, and
+`hpjbig-firmwared` is Apache-2.0; `arm2hpdl` and the test decoders built
+from foo2zjs are GPL-2.0-or-later. The source of every release is the
+matching tag in this repository.
+
+HP's firmware is not included and is not covered by these licences.
 
 This project is not made or supported by HP or Apple.

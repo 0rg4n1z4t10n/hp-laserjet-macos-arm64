@@ -1,9 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
 // Reads the printer's PJL status replies on the CUPS back channel (file
 // descriptor 3) while the job prints, and tells CUPS when the printer is
 // out of paper, jammed or open, as HP's filters did.  The job header asks
 // the printer for this status (@PJL USTATUS DEVICE/JOB/PAGE = ON).
 //
-// Copyright (C) 2026 hpjbig contributors.  GNU GPL, version 2 or later.
+// Copyright (C) 2026 hpjbig contributors.
 
 import Darwin
 import Foundation
@@ -11,7 +12,7 @@ import HPJBIGCore
 
 final class BackChannelStatus {
     private let lock = NSLock()
-    private var tracker = PJLStateTracker()
+    private var tracker: PJLStateTracker
     private var splitter = PJLReplySplitter()
     private var gotData = false
     private var lastData = time(nil)
@@ -27,10 +28,12 @@ final class BackChannelStatus {
         return kind == S_IFIFO || kind == S_IFSOCK
     }()
 
+    private init(style: HPStatusStyle) { tracker = PJLStateTracker(style: style) }
+
     /// Nil when there is no back channel (the filter run by hand or in tests).
-    static func start() -> BackChannelStatus? {
+    static func start(style: HPStatusStyle) -> BackChannelStatus? {
         guard present else { return nil }
-        let s = BackChannelStatus()
+        let s = BackChannelStatus(style: style)
         let t = Thread { s.loop() }
         t.stackSize = 1 << 20
         t.start()
