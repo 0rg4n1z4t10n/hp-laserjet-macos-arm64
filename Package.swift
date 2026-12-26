@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
 // swift-tools-version:5.9
+// SPDX-License-Identifier: Apache-2.0
 // The Swift version of the driver and its tools.  The C sources in src/
 // stay as the reference that CI compares these programs against.
 import PackageDescription

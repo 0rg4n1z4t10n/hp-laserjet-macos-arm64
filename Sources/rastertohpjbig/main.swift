@@ -42,7 +42,11 @@ func write(_ bytes: [UInt8]) {
         var p = buf.baseAddress!
         var left = buf.count
         while left > 0 {
+            #if canImport(Darwin)
             let n = Darwin.write(1, p, left)
+            #else
+            let n = Glibc.write(1, p, left)
+            #endif
             if n < 0 {
                 if errno == EINTR { continue }
                 die("Unable to write print data: \(String(cString: strerror(errno)))")

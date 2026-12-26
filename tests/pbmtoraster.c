@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * pbmtoraster - test helper: wrap raw PBM (P4) pages into a CUPS raster
- * stream, 1 bit per pixel, black = 1 (CUPS_CSPACE_K).
+ * stream, 1 bit per pixel, black = 1 (CUPS_CSPACE_K), and raw PGM (P5,
+ * maxval 255) pages into 8-bit gray, white = 255 (CUPS_CSPACE_W).
+ * PBMTORASTER_BOX="left bottom right top" (points) sets ImagingBoundingBox.
  *
  *   pbmtoraster XRES YRES PAGEWIDTH_PT PAGEHEIGHT_PT PAGESIZENAME < in.pbm > out.ras
  */
@@ -48,11 +50,16 @@ main(int argc, char **argv)
         if (c1 == EOF)
             break;
         c2 = getc(stdin);
-        if (c1 != 'P' || c2 != '4') {
-            fprintf(stderr, "not a P4 pbm\n");
+        if (c1 != 'P' || (c2 != '4' && c2 != '5')) {
+            fprintf(stderr, "not a P4 pbm or P5 pgm\n");
             return 1;
         }
+        int gray = c2 == '5';
         int w = getnum(stdin), h = getnum(stdin);
+        if (gray && getnum(stdin) != 255) {
+            fprintf(stderr, "pgm maxval must be 255\n");
+            return 1;
+        }
         /* single whitespace already consumed by getnum */
         cups_page_header2_t hd;
         memset(&hd, 0, sizeof(hd));
@@ -62,11 +69,15 @@ main(int argc, char **argv)
         hd.PageSize[1] = atoi(argv[4]);
         hd.cupsWidth = w;
         hd.cupsHeight = h;
-        hd.cupsBitsPerColor = 1;
-        hd.cupsBitsPerPixel = 1;
-        hd.cupsBytesPerLine = (w + 7) / 8;
+        hd.cupsBitsPerColor = gray ? 8 : 1;
+        hd.cupsBitsPerPixel = gray ? 8 : 1;
+        hd.cupsBytesPerLine = gray ? w : (w + 7) / 8;
         hd.cupsColorOrder = CUPS_ORDER_CHUNKED;
-        hd.cupsColorSpace = CUPS_CSPACE_K;
+        hd.cupsColorSpace = gray ? CUPS_CSPACE_W : CUPS_CSPACE_K;
+        const char *box = getenv("PBMTORASTER_BOX");
+        if (box)
+            sscanf(box, "%u %u %u %u", &hd.ImagingBoundingBox[0], &hd.ImagingBoundingBox[1],
+                   &hd.ImagingBoundingBox[2], &hd.ImagingBoundingBox[3]);
         hd.cupsNumColors = 1;
         hd.NumCopies = 1;
         snprintf(hd.cupsPageSizeName, sizeof(hd.cupsPageSizeName), "%s", argv[5]);

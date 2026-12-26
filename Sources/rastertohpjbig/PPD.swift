@@ -4,10 +4,19 @@
 // read PPDs this way and libcups still exports these functions.  They are
 // looked up by name once, with the C signatures from <cups/ppd.h>.
 import CCups
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 
 private func cupsSymbol<T>(_ name: String, _ type: T.Type) -> T {
-    guard let p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else {   // RTLD_DEFAULT
+    #if canImport(Darwin)
+    let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+    #else
+    let rtldDefault: UnsafeMutableRawPointer? = nil
+    #endif
+    guard let p = dlsym(rtldDefault, name) else {
         fatalError("libcups has no \(name)")
     }
     return unsafeBitCast(p, to: type)

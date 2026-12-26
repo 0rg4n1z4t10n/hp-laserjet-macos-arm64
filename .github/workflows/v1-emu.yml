@@ -5,7 +5,7 @@ name: v1-emu
 # Only for the v1 branch; master (v0) keeps its own CI.
 on:
   push:
-    branches: [v1, "claude/**"]
+    branches: [v1]
     paths: [v1/emu/**, .github/workflows/v1-emu.yml]
   workflow_dispatch:
     inputs:

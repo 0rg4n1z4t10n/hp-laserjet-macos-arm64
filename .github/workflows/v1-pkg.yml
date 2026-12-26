@@ -6,7 +6,7 @@ name: v1-pkg
 # macOS 15 and 26; the macOS 15 build is the one to download and install.
 on:
   push:
-    branches: [v1, "claude/**"]
+    branches: [v1]
     paths: [v1/**, .github/workflows/v1-pkg.yml, tests/listen.py, tests/testpage.pdf]
   workflow_dispatch:
 

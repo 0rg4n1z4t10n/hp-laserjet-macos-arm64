@@ -6,7 +6,11 @@
 //
 // Copyright (C) 2026 hpjbig contributors.
 
+#if canImport(Darwin)
 import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 import HPJBIGCore
 
