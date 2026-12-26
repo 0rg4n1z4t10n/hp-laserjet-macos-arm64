@@ -50,6 +50,12 @@ jobs:
           ./tests/wifi-test.sh
           tests/corpus.sh build/swift/rastertohpjbig check
 
+      - name: Swift unit tests
+        run: swift test
+      - name: Compare the Swift Wi-Fi and firmware tools with C
+        timeout-minutes: 20
+        run: SWIFT_BIN=build/swift ./tests/swift-vs-c.sh
+
       - name: Build installer
         run: make pkg
 
@@ -202,8 +208,3 @@ jobs:
             build/test-out/*.log
             build/test-out/*.txt
             build/queue-out/*.txt
-      - name: Swift unit tests
-        run: swift test
-      - name: Compare the Swift Wi-Fi and firmware tools with C
-        timeout-minutes: 20
-        run: SWIFT_BIN=build/swift ./tests/swift-vs-c.sh
