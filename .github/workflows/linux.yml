@@ -31,9 +31,7 @@ jobs:
           swift build -c release --product rastertohpjbig
           echo "FILTER=$(swift build -c release --show-bin-path)/rastertohpjbig" >> "$GITHUB_ENV"
       - name: Swift unit tests
-        run: |
-          swift build --target HPJBIGCoreTests
-          swift test --skip-build
+        run: swift test
       - name: Filter tests
         run: ./tests/run-tests.sh
       - name: Output corpus (Swift filter)
