@@ -1,10 +1,10 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# Tests for rastertohpjbig.  Run from the repository root after `make all decoders`.
+# Tests for rastertohpjbig.  Run from the repository root after
+# `make all decoders swift` (FILTER picks another build of the filter).
 #
 #  1. Golden tests: the filter's output must be byte-identical to foo2zjs /
-#     foo2xqx for the same 1-bit page (set FOO2ZJS_DIR to a built checkout
-#     of https://github.com/OpenPrinting/foo2zjs; skipped otherwise).
+#     foo2xqx run by hand on the same 1-bit page.
 #  2. Filter chain: tests/testpage.pdf through cupsfilter (cgpdftoraster on
 #     macOS, cups-filters on Linux) to a raster, then through our filter for
 #     each PPD; the result is decoded and checked region by region.
@@ -23,16 +23,21 @@ PY="python3 -I"
 pass() { echo "PASS: $*"; }
 fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 
-for t in rastertohpjbig zjsdecode xqxdecode; do
-    [ -x "$B/$t" ] || { echo "missing $B/$t; run 'make all decoders'"; exit 2; }
+FILTER=${FILTER:-$B/swift/rastertohpjbig}
+export HPJBIG_LIBEXEC=${HPJBIG_LIBEXEC:-$B}
+export HPJBIG_MARGINS=${HPJBIG_MARGINS:-$B/foo2zjs-margins.txt}
+FOO2ZJS_DIR=${FOO2ZJS_DIR:-$B}
+[ -x "$FILTER" ] || { echo "missing $FILTER; run 'make swift'"; exit 2; }
+for t in foo2zjs foo2xqx zjsdecode xqxdecode foo2zjs-margins.txt; do
+    [ -e "$B/$t" ] || { echo "missing $B/$t; run 'make all decoders'"; exit 2; }
 done
 if [ ! -x "$B/pbmtoraster" ]; then
     cc -O2 -w -o "$B/pbmtoraster" tests/pbmtoraster.c -lcups
 fi
 
-echo "== $("$B/rastertohpjbig" --version 2>&1 | head -1)"
+echo "== $("$FILTER" --version 2>&1 | head -1)"
 if command -v lipo >/dev/null; then
-    echo "== architectures: $(lipo -archs "$B/rastertohpjbig")"
+    echo "== architectures: $(lipo -archs "$FILTER")"
 fi
 
 same_stream() { # same_stream a b: equal apart from the job date
@@ -45,7 +50,7 @@ EOF
 
 # ---------------------------------------------------------------- golden
 if [ -n "${FOO2ZJS_DIR:-}" ] && [ -x "$FOO2ZJS_DIR/foo2zjs" ] && [ -x "$FOO2ZJS_DIR/foo2xqx" ]; then
-    echo "== golden tests against foo2zjs ($(cd "$FOO2ZJS_DIR" && git rev-parse --short HEAD 2>/dev/null || echo unknown))"
+    echo "== golden tests against foo2zjs and foo2xqx run by hand"
     # name  pt_w pt_h  px_w  px_h  code  xqx-clip  extra (e = EconoMode)
     while read -r name ptw pth pxw pxh code xu xl extra; do
         pbm=$OUT/golden-$name.pbm
@@ -61,7 +66,7 @@ if [ -n "${FOO2ZJS_DIR:-}" ] && [ -x "$FOO2ZJS_DIR/foo2zjs" ] && [ -x "$FOO2ZJS_
         for p in zjs zjs1 xqx; do
             case $p in zjs) ref="foo2zjs -z2";; zjs1) ref="foo2zjs -z1";; *) ref=foo2xqx;; esac
             HPJBIG_FIXED_DATETIME=20260101000000 HPJBIG_ASSUME_FIRMWARE=1 \
-                "$B/rastertohpjbig" 1 test test 1 "hpjbig-protocol=$p $opts" "$ras" \
+                "$FILTER" 1 test test 1 "hpjbig-protocol=$p $opts" "$ras" \
                 > "$OUT/golden-$name.$p" 2>"$OUT/golden-$name.$p.log"
             if same_stream "$OUT/golden-$name.ref.$p" "$OUT/golden-$name.$p"; then
                 pass "golden $name $p ($(wc -c < "$OUT/golden-$name.$p" | tr -d ' ') bytes, identical to $ref)"
@@ -87,7 +92,7 @@ else
     # model          protocol  clip
     while read -r model proto ulx uly; do
         ppd=$OUT/$model.ppd
-        sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" \
+        sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$FILTER|" \
             "ppd/$model.ppd" > "$ppd"
         ras=$OUT/$model.ras
         if ! cupsfilter -p "$ppd" -m application/vnd.cups-raster tests/testpage.pdf \
@@ -98,7 +103,7 @@ else
         fi
         out=$OUT/$model.$proto
         if ! HPJBIG_DEBUG=1 HPJBIG_ASSUME_FIRMWARE=1 HPJBIG_FIXED_DATETIME=20260101000000 PPD=$ppd \
-                "$B/rastertohpjbig" 1 test test 1 "" "$ras" > "$out" 2> "$out.log"; then
+                "$FILTER" 1 test test 1 "" "$ras" > "$out" 2> "$out.log"; then
             fail "$model: filter failed"; cat "$out.log"; continue
         fi
         grep "Page [0-9]*:" "$out.log" | sed 's/^/   /'
@@ -136,9 +141,9 @@ EOF
             model=$(basename "$f" .ppd)
             proto=$(sed -n 's/^\*hpjbigProtocol: *"\(.*\)"/\1/p' "$f")
             ppd=$OUT/all-$model.ppd
-            sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" "$f" > "$ppd"
+            sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$FILTER|" "$f" > "$ppd"
             out=$OUT/all-$model.out
-            if ! HPJBIG_ASSUME_FIRMWARE=1 PPD=$ppd "$B/rastertohpjbig" 1 test test 1 "" "$ras" \
+            if ! HPJBIG_ASSUME_FIRMWARE=1 PPD=$ppd "$FILTER" 1 test test 1 "" "$ras" \
                     > "$out" 2> "$out.log"; then
                 fail "$model: filter failed"; bad=1; continue
             fi
@@ -174,7 +179,7 @@ EOF
 fi
 
 # ----------------------------------------------------------------- PPDs
-# The halftone tables in C and Swift match data/hp-halftone.txt.
+# The halftone tables match data/hp-halftone.txt.
 if $PY scripts/gen-halftone.py --check; then pass "halftone tables are up to date"
 else fail "halftone tables are out of date"; fi
 

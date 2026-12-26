@@ -9,7 +9,6 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [
         .executable(name: "rastertohpjbig", targets: ["rastertohpjbig"]),
-        .executable(name: "arm2hpdl", targets: ["arm2hpdl"]),
         .executable(name: "hpjbig-wifi", targets: ["hpjbig-wifi"]),
         .executable(name: "hpjbig-firmwared", targets: ["hpjbig-firmwared"]),
         .executable(name: "hpjbig-utility", targets: ["hpjbig-utility"]),
@@ -20,12 +19,11 @@ let package = Package(
         .systemLibrary(name: "CCups", path: "Sources/CCups"),
         // Everything that does not talk to the system, in plain Swift.
         .target(name: "HPJBIGCore", path: "Sources/HPJBIGCore"),
-        // The code derived from GPL programs (foo2zjs, JBIG-KIT, HPLIP),
-        // kept apart so that only the programs that need it are GPL.
+        // The LEDM requests, which follow HPLIP's code; GPL, kept apart so
+        // that only the programs that need it are GPL.
         .target(name: "HPJBIGGPL", dependencies: ["HPJBIGCore"], path: "Sources/HPJBIGGPL"),
-        .executableTarget(name: "rastertohpjbig", dependencies: ["CCups", "HPJBIGCore", "HPJBIGGPL"],
+        .executableTarget(name: "rastertohpjbig", dependencies: ["CCups", "HPJBIGCore"],
                           path: "Sources/rastertohpjbig"),
-        .executableTarget(name: "arm2hpdl", dependencies: ["HPJBIGCore", "HPJBIGGPL"], path: "Sources/arm2hpdl"),
         // The two ways to reach a printer's settings (network and USB),
         // shared by the hpjbig-wifi command and the Printer Utility app.
         .target(name: "HPJBIGWifi", dependencies: ["HPJBIGCore"], path: "Sources/HPJBIGWifi",
@@ -43,7 +41,7 @@ let package = Package(
                           path: "Sources/commandtohpjbig"),
         .executableTarget(name: "hpjbig-firmwared", dependencies: ["HPJBIGCore"],
                           path: "Sources/hpjbig-firmwared"),
-        .testTarget(name: "HPJBIGCoreTests", dependencies: ["HPJBIGCore", "HPJBIGGPL"], path: "Tests/HPJBIGCoreTests"),
+        .testTarget(name: "HPJBIGCoreTests", dependencies: ["HPJBIGCore"], path: "Tests/HPJBIGCoreTests"),
     ],
     swiftLanguageVersions: [.v5]
 )

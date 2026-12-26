@@ -15,10 +15,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Reference implementation for the golden tests.
-  FOO2ZJS_SHA: 3bab462024694eb292d9f6a9ea8db97c9db9a342
-
 jobs:
   # Whether this run publishes a release.  A push to master whose VERSION
   # has no GitHub release yet builds the plain version and publishes it
@@ -77,25 +73,18 @@ jobs:
           uname -m
           cc --version | head -1
 
-      - name: Build foo2zjs (reference for golden tests)
-        run: |
-          git clone -q https://github.com/OpenPrinting/foo2zjs.git "$RUNNER_TEMP/foo2zjs"
-          cd "$RUNNER_TEMP/foo2zjs"
-          git checkout -q "$FOO2ZJS_SHA"
-          cc -O2 -w -o foo2zjs foo2zjs.c jbig.c jbig_ar.c
-          cc -O2 -w -o foo2xqx foo2xqx.c jbig.c jbig_ar.c
-
       - name: Build universal binaries
         run: |
-          make all decoders
-          for f in build/rastertohpjbig build/hpjbig-firmwared build/arm2hpdl build/hpjbig-wifi; do
+          make all decoders swift
+          for f in build/foo2zjs build/foo2xqx build/arm2hpdl build/hpjbig-firmwared build/hpjbig-wifi build/swift/rastertohpjbig; do
             echo "$f: $(lipo -archs "$f")"
           done
 
       - name: Tests (golden + filter on a cupsfilter raster)
         run: |
-          FOO2ZJS_DIR="$RUNNER_TEMP/foo2zjs" ./tests/run-tests.sh
+          ./tests/run-tests.sh
           ./tests/wifi-test.sh
+          tests/corpus.sh build/swift/rastertohpjbig check
 
       - name: Build installer
         run: make pkg
@@ -271,7 +260,7 @@ jobs:
         run: |
           swift build -c release --arch arm64 --arch x86_64
           bin=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)
-          for f in rastertohpjbig commandtohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared hpjbig-utility; do
+          for f in rastertohpjbig commandtohpjbig hpjbig-wifi hpjbig-firmwared hpjbig-utility; do
             echo "$f: $(lipo -archs "$bin/$f")"
           done
 

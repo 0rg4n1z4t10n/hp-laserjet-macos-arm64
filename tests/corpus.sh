@@ -12,6 +12,8 @@ B=${B:-build}
 OUT=${OUT:-build/corpus}
 SUMS=tests/corpus.sha256
 PY=${PY:-python3}
+export HPJBIG_LIBEXEC=${HPJBIG_LIBEXEC:-$B}
+export HPJBIG_MARGINS=${HPJBIG_MARGINS:-$B/foo2zjs-margins.txt}
 mkdir -p "$OUT"
 [ -x "$B/pbmtoraster" ] || ${CC:-cc} -O2 -o "$B/pbmtoraster" tests/pbmtoraster.c -lcups
 

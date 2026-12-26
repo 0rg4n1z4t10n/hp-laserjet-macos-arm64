@@ -27,8 +27,21 @@ jobs:
           make all decoders
           ./tests/wifi-test.sh
       - name: Swift filter
-        run: swift build -c release --product rastertohpjbig
+        run: |
+          swift build -c release --product rastertohpjbig
+          echo "FILTER=$(swift build -c release --show-bin-path)/rastertohpjbig" >> "$GITHUB_ENV"
       - name: Swift unit tests
-        run: swift test
+        run: |
+          swift build --target HPJBIGCoreTests
+          swift test --skip-build
+      - name: Filter tests
+        run: ./tests/run-tests.sh
       - name: Output corpus (Swift filter)
-        run: tests/corpus.sh "$(swift build -c release --show-bin-path)/rastertohpjbig" check
+        run: tests/corpus.sh "$FILTER" check
+      - name: Corpus results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus
+          path: build/corpus/sums.txt
+          if-no-files-found: ignore

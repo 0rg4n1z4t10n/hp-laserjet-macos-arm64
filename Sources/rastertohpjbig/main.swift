@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // rastertohpjbig - CUPS raster filter for HP host-based JBIG LaserJets.
 //
-// Swift version of src/rastertohpjbig.c.  libcups is used only to read the
-// raster, the PPD and the job options, and to ask the backend for the
-// printer's device ID.  Everything else is in HPJBIGCore, in Swift.
+// Reads the CUPS raster, halftones it, and hands the pages to foo2zjs or
+// foo2xqx (from the foo2zjs project, run as they are), which write the
+// printer's language.  libcups is used to read the raster, the PPD and the
+// job options, and to ask the backend for the printer's device ID.
 //
 // Copyright (C) 2026 hp-laserjet-macos-arm64 contributors
 
 import CCups
 import Foundation
 import HPJBIGCore
-import HPJBIGGPL
 
 let version = ProcessInfo.processInfo.environment["HPJBIG_VERSION_OVERRIDE"] ?? hpjbigVersion
 let firmwareDir = "/Library/Printers/hpjbig/firmware"
+let env0 = ProcessInfo.processInfo.environment
+let libexecDir = env0["HPJBIG_LIBEXEC"] ?? "/Library/Printers/hpjbig/libexec"
+let marginsFile = env0["HPJBIG_MARGINS"] ?? "/Library/Printers/hpjbig/share/foo2zjs-margins.txt"
 
 setvbuf(stderr, nil, _IONBF, 0)
 _ = BackChannelStatus.present   // before the PPD or raster file can take descriptor 3
@@ -35,26 +38,30 @@ signal(SIGTERM) { _ in canceledFlag = 1 }
 signal(SIGPIPE, SIG_IGN)
 func canceled() -> Bool { canceledFlag != 0 }
 
-let out = FileHandle.standardOutput
-func write(_ bytes: [UInt8]) {
-    if bytes.isEmpty { return }
+/// Writes all of `bytes` to `fd`; false when the reader has gone.
+func writeAll(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
     bytes.withUnsafeBytes { buf in
-        var p = buf.baseAddress!
+        guard var p = buf.baseAddress else { return true }
         var left = buf.count
         while left > 0 {
             #if canImport(Darwin)
-            let n = Darwin.write(1, p, left)
+            let n = Darwin.write(fd, p, left)
             #else
-            let n = Glibc.write(1, p, left)
+            let n = Glibc.write(fd, p, left)
             #endif
             if n < 0 {
                 if errno == EINTR { continue }
-                die("Unable to write print data: \(String(cString: strerror(errno)))")
+                return false
             }
             p += n
             left -= n
         }
+        return true
     }
+}
+
+func write(_ bytes: [UInt8]) {
+    if !writeAll(1, bytes) { die("Unable to write print data: \(String(cString: strerror(errno)))") }
 }
 
 let args = CommandLine.arguments
@@ -153,6 +160,11 @@ func maybeSendFirmware() {
 
 // MARK: raster
 
+guard let marginText = try? String(contentsOfFile: marginsFile, encoding: .utf8) else {
+    die("Unable to read \(marginsFile)")
+}
+let margins = MarginTable(text: marginText)
+
 var fd: Int32 = 0
 if args.count == 7 {
     fd = open(args[6], O_RDONLY)
@@ -167,19 +179,39 @@ func tupleString<T>(_ t: T) -> String? {
     }
 }
 
-func dateTime() -> String {
-    if let fixed = env["HPJBIG_FIXED_DATETIME"] {
-        return String(decoding: Array(fixed.utf8).prefix(14), as: UTF8.self)
+/// foo2zjs or foo2xqx, for a run of pages that share a size.
+final class Encoder {
+    let process = Process()
+    let input = Pipe()
+    let command: [String]
+
+    init(program: String, arguments: [String]) {
+        command = [program] + arguments
+        process.executableURL = URL(fileURLWithPath: libexecDir + "/" + program)
+        process.arguments = arguments
+        process.standardInput = input
+        do {
+            try process.run()
+        } catch {
+            die("Unable to run \(libexecDir)/\(program): \(error)")
+        }
+        if verbose { msg("DEBUG", "Running \(command.joined(separator: " "))") }
     }
-    var now = time(nil)
-    var tmv = tm()
-    localtime_r(&now, &tmv)
-    var buf = [CChar](repeating: 0, count: 16)
-    strftime(&buf, buf.count, "%Y%m%d%H%M%S", &tmv)
-    return String(cString: buf)
+
+    func send(_ bytes: [UInt8]) -> Bool { writeAll(input.fileHandleForWriting.fileDescriptor, bytes) }
+
+    /// Ends the run and waits for the program; dies if it failed.
+    func finish() {
+        try? input.fileHandleForWriting.close()
+        process.waitUntilExit()
+        if canceled() { return }
+        if process.terminationReason != .exit || process.terminationStatus != 0 {
+            die("\(command[0]) failed (status \(process.terminationStatus))")
+        }
+    }
 }
 
-var writer = StreamWriter(settings: settings)
+var encoder: Encoder? = nil
 var status: BackChannelStatus? = nil
 var header = cups_page_header2_t()
 var page = 0
@@ -188,8 +220,6 @@ while !canceled() && cupsRasterReadHeader2(ras, &header) != 0 {
     if page == 1 {
         maybeSendFirmware()
         status = BackChannelStatus.start(style: statusStyle)
-        writer.startDocument(dateTime: dateTime())
-        write(writer.take())
     }
     FileHandle.standardError.write(Data("PAGE: \(page) 1\n".utf8))
 
@@ -213,7 +243,7 @@ while !canceled() && cupsRasterReadHeader2(ras, &header) != 0 {
     }
 
     do {
-        guard let r = try renderPage(info, settings: settings, pageNumber: page,
+        guard let r = try renderPage(info, settings: settings, margins: margins, pageNumber: page,
                                      readRow: readRow, canceled: canceled) else { break }
         if !r.paperExact {
             msg("WARNING", String(format: "Page size %.0fx%.0f pt is not a standard size; using %@ settings",
@@ -222,22 +252,27 @@ while !canceled() && cupsRasterReadHeader2(ras, &header) != 0 {
         if verbose {
             msg("DEBUG", "Page \(page): raster \(info.width)x\(info.height) @ \(info.xres)x\(info.yres) dpi, "
                 + "\(info.bitsPerPixel) bpp, cs \(info.colorSpace); paper \(r.paper.name) (code \(r.paper.code)); "
-                + "raster at \(r.rasterOrigin.0),\(r.rasterOrigin.1); image \(r.geometry.width)x\(r.geometry.height) "
-                + "(jbig width \(r.geometry.jbigWidth))")
+                + "raster at \(r.rasterOrigin.0),\(r.rasterOrigin.1); sheet \(r.width)x\(r.height)")
         }
-        var bitmap = r.bitmap
-        let (bih, data) = JBIG.encode(bitmap: &bitmap, width: r.geometry.jbigWidth,
-                                      height: r.geometry.height, linesPerStripe: 128)
-        writer.page(r.geometry, bih: bih, data: data)
-        write(writer.take())
+        let m = margins.margins(settings.language, paperCode: r.paper.code)!
+        let cmd = foo2zjsCommand(settings, paperCode: r.paper.code, width: r.width, height: r.height, margins: m)
+        if let e = encoder, e.command != [cmd.program] + cmd.arguments {
+            e.finish()
+            encoder = nil
+        }
+        if encoder == nil { encoder = Encoder(program: cmd.program, arguments: cmd.arguments) }
+        guard encoder!.send(pbmHeader(width: r.width, height: r.height)), encoder!.send(r.bitmap) else {
+            encoder!.finish()
+            die("\(cmd.program) stopped reading")
+        }
     } catch {
         die("\(error)")
     }
 }
 
+if canceled() { encoder?.process.terminate() }
+encoder?.finish()
 if page > 0 {
-    writer.endDocument()
-    write(writer.take())
     status?.waitForJobEnd(canceled: canceled)
 } else {
     msg("WARNING", "No pages found in the raster data")

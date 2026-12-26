@@ -32,7 +32,9 @@ PY="python3 -I"
 log() { echo "== $*"; }
 
 [ "$(uname -m)" = x86_64 ] || log "warning: not an Intel Mac ($(uname -m)); HP's filters need Intel or Rosetta"
-make all decoders >/dev/null || exit 1
+make all decoders swift SWIFT_ARCHS= >/dev/null || exit 1
+FILTER=${FILTER:-$B/swift/rastertohpjbig}
+export HPJBIG_LIBEXEC=$B HPJBIG_MARGINS=$B/foo2zjs-margins.txt
 
 # ------------------------------------------------------------ HP's package
 URL=$(sed -n 's/^DMG_URL="\(.*\)"$/\1/p' scripts/hpjbig-get-firmware)
@@ -145,7 +147,7 @@ run_model() {
     if [ ! -x "$hp_flt" ]; then
         echo "$model: HP filter $hp_flt is missing"; return
     fi
-    sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$B/rastertohpjbig|" "$ours" > "$W/ours.ppd"
+    sed "s|/Library/Printers/hpjbig/filter/rastertohpjbig|$FILTER|" "$ours" > "$W/ours.ppd"
     local case pdf media pages p name d t0 who magic wd range hp_pid last still sz limit
     while read -r case pdf media; do
         # HP's rasterToHPZJS (P1005, 1022 and the like) is slow (about a
@@ -226,7 +228,7 @@ run_model() {
                 ls -l "$W/in.ras" "$W/hp.out"
             fi
             HPJBIG_ASSUME_FIRMWARE=1 HPJBIG_FIXED_DATETIME=20260101000000 PPD=$W/ours.ppd \
-                "$B/rastertohpjbig" 1 oracle oracle 1 "media=$media" "$W/in.ras" < /dev/null \
+                "$FILTER" 1 oracle oracle 1 "media=$media" "$W/in.ras" < /dev/null \
                 > "$W/ours.out" 2> "$d/ours-filter.log" 3>&-
             rm -rf "$W/dec"; mkdir -p "$W/dec"
             for who in hp ours; do

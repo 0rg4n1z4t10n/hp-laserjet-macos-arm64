@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
 @testable import HPJBIGCore
-@testable import HPJBIGGPL
 
 final class CoreTests: XCTestCase {
     func testFirmwareChoice() {
@@ -19,15 +18,6 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(d?.uri, "usb://HP/LaserJet%20P1005?serial=X")
         XCTAssertEqual(d?.deviceID, "MFG:HP;MDL:HP LaserJet P1005;")
         XCTAssertNil(BackendDevice(line: "network socket \"Unknown\" \"AppSocket\""))
-    }
-
-    func testDownloadWrap() throws {
-        let elf: [UInt8] = [0x7f, 0x45, 0x4c, 0x46, 1, 2, 3, 4]
-        let out = try HPDownload.wrap(elf)
-        XCTAssertEqual(Array(out.prefix(2)), [0xbe, 0xef])
-        XCTAssertEqual(out.count, 17 + 12 + elf.count + 4)
-        XCTAssertThrowsError(try HPDownload.wrap([0x7f, 0x45, 0x4c, 0x46, 1]))
-        XCTAssertThrowsError(try HPDownload.wrap(Array("junk".utf8)))
     }
 
     func testHexAndWords() {
@@ -92,15 +82,23 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(replyComplete(Array("HTTP/1.1 204 No Content\r\n\r\n".utf8)))
     }
 
-    func testJBIGBlankPage() {
-        // An all-white page: the header says 128 lines per stripe and the
-        // data ends with the end-of-stripe marker.
-        var bitmap = [UInt8](repeating: 0, count: 256 / 8 * 300)
-        let (bih, data) = JBIG.encode(bitmap: &bitmap, width: 256, height: 300, linesPerStripe: 128)
-        XCTAssertEqual(bih.count, 20)
-        XCTAssertEqual(bih[18], 0x03)
-        XCTAssertEqual(bih[19], 0x5c)
-        XCTAssertEqual(Array(data.suffix(2)), [0xff, 0x02])
+    func testFoo2zjsCommand() {
+        let t = MarginTable(text: "zjs 1 192 96 192 96\nxqx 1 177 84 177 84\nnonsense\n")
+        XCTAssertEqual(t.margins(.zjs1, paperCode: 1), Margins(ulx: 192, uly: 96, lrx: 192, lry: 96))
+        XCTAssertEqual(t.margins(.xqx, paperCode: 1), Margins(ulx: 177, uly: 84, lrx: 177, lry: 84))
+        XCTAssertNil(t.margins(.xqx, paperCode: 9))
+        var s = JobSettings()
+        s.economode = true
+        let z = foo2zjsCommand(s, paperCode: 1, width: 10200, height: 6600, margins: t.margins(.zjs, paperCode: 1)!)
+        XCTAssertEqual(z.program, "foo2zjs")
+        XCTAssertEqual(z.arguments, ["-r1200x600", "-g10200x6600", "-p1", "-m1", "-n1", "-d1", "-s7",
+                                     "-z2", "-P", "-L0", "-u192x96", "-l192x96", "-T3", "-t"])
+        s.language = .xqx
+        s.economode = false
+        let x = foo2zjsCommand(s, paperCode: 1, width: 10200, height: 6600, margins: t.margins(.xqx, paperCode: 1)!)
+        XCTAssertEqual(x.program, "foo2xqx")
+        XCTAssertEqual(x.arguments, ["-r1200x600", "-g10200x6600", "-p1", "-m1", "-n1", "-d1", "-s7",
+                                     "-u177x84", "-l177x84", "-T3"])
     }
 
     func testPaper() {

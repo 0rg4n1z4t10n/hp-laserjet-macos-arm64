@@ -10,16 +10,20 @@ B=build
 STAGE=$B/pkgroot
 rm -rf "$STAGE" "$B/pkg" dist
 P=$STAGE/Library/Printers/hpjbig
-mkdir -p "$P/filter" "$P/bin" "$P/libexec" "$P/firmware" \
+mkdir -p "$P/filter" "$P/bin" "$P/libexec" "$P/share" "$P/firmware" \
     "$STAGE/Library/Printers/PPDs/Contents/Resources" "$STAGE/Library/LaunchDaemons" \
     "$B/pkg" dist
 
 S=$B/swift
-for t in rastertohpjbig commandtohpjbig arm2hpdl hpjbig-wifi hpjbig-firmwared hpjbig-utility; do
+for t in rastertohpjbig commandtohpjbig hpjbig-wifi hpjbig-firmwared hpjbig-utility; do
     [ -x "$S/$t" ] || { echo "missing $S/$t: run make swift"; exit 1; }
 done
+for t in foo2zjs foo2xqx arm2hpdl foo2zjs-margins.txt; do
+    [ -e "$B/$t" ] || { echo "missing $B/$t: run make all"; exit 1; }
+done
 install -m 0755 $S/rastertohpjbig $S/commandtohpjbig "$P/filter/"
-install -m 0755 $S/hpjbig-firmwared $S/arm2hpdl "$P/libexec/"
+install -m 0755 $S/hpjbig-firmwared $B/foo2zjs $B/foo2xqx $B/arm2hpdl "$P/libexec/"
+install -m 0644 $B/foo2zjs-margins.txt "$P/share/"
 install -m 0755 scripts/hpjbig-get-firmware scripts/hpjbig-update-queues packaging/hpjbig-uninstall $S/hpjbig-wifi "$P/bin/"
 install -m 0644 LICENSE "$P/LICENSE.txt"
 mkdir -p "$P/LICENSES"

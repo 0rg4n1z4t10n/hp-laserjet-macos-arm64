@@ -46,6 +46,7 @@ public enum FilterError: Error, CustomStringConvertible {
     case badHeader
     case pageTooSmall(Int, Int)
     case shortRaster(page: Int)
+    case noMargins(String)
 
     public var description: String {
         switch self {
@@ -54,6 +55,7 @@ public enum FilterError: Error, CustomStringConvertible {
         case .badHeader: return "Bad raster page header"
         case let .pageTooSmall(w, h): return "Page is too small (\(w)x\(h))"
         case let .shortRaster(p): return "Unexpected end of raster data on page \(p)"
+        case let .noMargins(n): return "No margins known for paper \(n)"
         }
     }
 }
