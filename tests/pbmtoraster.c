@@ -4,6 +4,8 @@
  * stream, 1 bit per pixel, black = 1 (CUPS_CSPACE_K), and raw PGM (P5,
  * maxval 255) pages into 8-bit gray, white = 255 (CUPS_CSPACE_W).
  * PBMTORASTER_BOX="left bottom right top" (points) sets ImagingBoundingBox.
+ * A page size of 0 0 takes each page's size from its pixels, and the name
+ * "-" leaves cupsPageSizeName empty (for jobs with pages of several sizes).
  *
  *   pbmtoraster XRES YRES PAGEWIDTH_PT PAGEHEIGHT_PT PAGESIZENAME < in.pbm > out.ras
  */
@@ -65,8 +67,8 @@ main(int argc, char **argv)
         memset(&hd, 0, sizeof(hd));
         hd.HWResolution[0] = xres;
         hd.HWResolution[1] = yres;
-        hd.PageSize[0] = atoi(argv[3]);
-        hd.PageSize[1] = atoi(argv[4]);
+        hd.PageSize[0] = atoi(argv[3]) ? (unsigned)atoi(argv[3]) : w * 72 / xres;
+        hd.PageSize[1] = atoi(argv[4]) ? (unsigned)atoi(argv[4]) : h * 72 / yres;
         hd.cupsWidth = w;
         hd.cupsHeight = h;
         hd.cupsBitsPerColor = gray ? 8 : 1;
@@ -80,7 +82,8 @@ main(int argc, char **argv)
                    &hd.ImagingBoundingBox[2], &hd.ImagingBoundingBox[3]);
         hd.cupsNumColors = 1;
         hd.NumCopies = 1;
-        snprintf(hd.cupsPageSizeName, sizeof(hd.cupsPageSizeName), "%s", argv[5]);
+        if (strcmp(argv[5], "-"))
+            snprintf(hd.cupsPageSizeName, sizeof(hd.cupsPageSizeName), "%s", argv[5]);
         cupsRasterWriteHeader2(r, &hd);
         unsigned char *row = malloc(hd.cupsBytesPerLine);
         for (int y = 0; y < h; y++) {

@@ -53,216 +53,19 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   build-test:
-    # Never run on a private copy of this repository (Actions minutes on
-    # private repositories are billed).
+    # Build, test, install and uninstall on each macOS version.
     if: ${{ !github.event.repository.private }}
     needs: plan
-    env:
-      BUILD_NUMBER: ${{ needs.plan.outputs.release != 'true' && github.run_number || '' }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: System
-        run: |
-          sw_vers
-          uname -m
-          cc --version | head -1
-
-      - name: Build universal binaries
-        run: |
-          make all decoders swift
-          for f in build/foo2zjs build/foo2xqx build/arm2hpdl build/hpjbig-firmwared build/hpjbig-wifi build/swift/rastertohpjbig; do
-            echo "$f: $(lipo -archs "$f")"
-          done
-
-      - name: Tests (golden + filter on a cupsfilter raster)
-        run: |
-          ./tests/run-tests.sh
-          ./tests/wifi-test.sh
-          tests/corpus.sh build/swift/rastertohpjbig check
-
-      - name: Build installer
-        run: make pkg
-
-      - name: Install
-        run: |
-          # As if upgrading from a version with the old retrying firmware
-          # job: the installer must stop it and delete it.
-          sudo tee /Library/LaunchDaemons/hpjbig.get-firmware.plist > /dev/null <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-          <key>Label</key><string>hpjbig.get-firmware</string>
-          <key>ProgramArguments</key><array><string>/bin/sleep</string><string>3600</string></array>
-          <key>RunAtLoad</key><true/>
-          </dict></plist>
-          PLIST
-          sudo launchctl bootstrap system /Library/LaunchDaemons/hpjbig.get-firmware.plist
-          sudo launchctl print system/hpjbig.get-firmware > /dev/null
-          # An older test build of the Wi-Fi app with a higher-looking version:
-          # the installer must replace it.
-          old="/Library/Printers/hpjbig/hpjbig Printer Utility.app/Contents"
-          sudo mkdir -p "$old/MacOS"
-          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
-            '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>hpjbig.printer-utility</string>' \
-            '<key>CFBundleName</key><string>hpjbig Printer Utility</string>' \
-            '<key>CFBundleExecutable</key><string>hpjbig Printer Utility</string>' \
-            '<key>CFBundlePackageType</key><string>APPL</string>' \
-            '<key>CFBundleShortVersionString</key><string>0.2.9</string>' \
-            '<key>CFBundleVersion</key><string>9.9.9</string></dict></plist>' | sudo tee "$old/Info.plist" > /dev/null
-          echo old | sudo tee "$old/MacOS/hpjbig Printer Utility" "$old/old-marker" > /dev/null
-          sudo installer -pkg dist/*.pkg -target /
-          [ ! -e "$old/old-marker" ] || { echo "the old Wi-Fi app was not replaced"; exit 1; }
-          v=$(plutil -extract CFBundleVersion raw "$old/Info.plist")
-          sv=$(plutil -extract CFBundleShortVersionString raw "$old/Info.plist")
-          echo "app version $sv ($v)"
-          [ "$v" = "$GITHUB_RUN_NUMBER" ] && [ "$sv" = "$(cat VERSION)${BUILD_NUMBER:+-dev.$BUILD_NUMBER}" ] \
-            || { echo "the Wi-Fi app has the wrong version"; exit 1; }
-          if [ -e /Library/LaunchDaemons/hpjbig.get-firmware.plist ] \
-              || sudo launchctl print system/hpjbig.get-firmware > /dev/null 2>&1; then
-            echo "the old firmware job is still there"; exit 1
-          fi
-          # The installer got the firmware while it ran.
-          sudo cat /Library/Logs/hpjbig-get-firmware.log
-          for m in P1005 P1006 P1505; do
-            f=/Library/Printers/hpjbig/firmware/sihp$m.dl
-            [ "$(head -c 2 "$f" | od -An -tx1 | tr -d ' \n')" = beef ] || { echo "no $m firmware"; exit 1; }
-          done
-          ls -lR /Library/Printers/hpjbig /Library/Printers/PPDs/Contents/Resources/hpjbig-*
-          # The installed programs are the Swift ones, for both kinds of Mac.
-          for f in filter/rastertohpjbig filter/commandtohpjbig libexec/hpjbig-firmwared libexec/arm2hpdl bin/hpjbig-wifi; do
-            p=/Library/Printers/hpjbig/$f
-            echo "$f: $(lipo -archs "$p")"
-            otool -L "$p" | grep -q libswiftCore || { echo "$f is not the Swift build"; exit 1; }
-          done
-          sudo launchctl print system/hpjbig.firmwared | head -25
-          # The Wi-Fi app, and the PPDs that open it from Printers & Scanners.
-          app="/Library/Printers/hpjbig/hpjbig Printer Utility.app"
-          plutil -lint "$app/Contents/Info.plist"
-          echo "app: $(lipo -archs "$app/Contents/MacOS/hpjbig Printer Utility")"
-          codesign --verify --deep --strict "$app"
-          gzip -dc /Library/Printers/PPDs/Contents/Resources/hpjbig-HP-LaserJet-Pro-P1102w.ppd.gz \
-            | grep '^\*APPrinterUtilityPath: "/Library/Printers/hpjbig/hpjbig Printer Utility.app"'
-          sleep 6
-          cat /Library/Logs/hpjbig-firmwared.log || true
-
-      - name: Print through cupsd (sandboxed filter, fake network printer)
-        run: ./tests/cups-queue-test.sh
-
-      - name: Reinstalling updates printers set up with an older driver
-        run: |
-          # A printer added with an older hpjbig PPD (no supply levels, A4
-          # and density 5 chosen) gets the new PPD and keeps its choices.
-          python3 -I scripts/gen-ppds.py 0.1.0 "$RUNNER_TEMP/oldppd" > /dev/null
-          sed -e 's/^\*DefaultPageSize: Letter/*DefaultPageSize: A4/' \
-              -e 's/^\*DefaultHPDensity: 3/*DefaultHPDensity: 5/' \
-              -e '/cupsCommands/d;/commandtohpjbig/d;/APPrinterUtilityPath/d' \
-              "$RUNNER_TEMP/oldppd/HP-LaserJet-Pro-P1102w.ppd" > "$RUNNER_TEMP/old.ppd"
-          sudo lpadmin -p hpjbig_old -E -v socket://127.0.0.1:9 -P "$RUNNER_TEMP/old.ppd"
-          sudo /Library/Printers/hpjbig/bin/hpjbig-update-queues -n
-          sudo installer -pkg dist/*.pkg -target / 2>&1 | tail -3
-          # The firmware was already there: no second download.
-          n=$(grep -c "getting the printer firmware" /Library/Logs/hpjbig-get-firmware.log)
-          [ "$n" = 1 ] || { echo "the reinstall downloaded the firmware again ($n)"; exit 1; }
-          sudo cat /etc/cups/ppd/hpjbig_old.ppd > now.ppd
-          VERSION=$(cat VERSION)${BUILD_NUMBER:+-dev.$BUILD_NUMBER}
-          grep "^\*FileVersion: \"$VERSION\"" now.ppd
-          grep '^\*cupsCommands: "ReportLevels"' now.ppd
-          grep '^\*APPrinterUtilityPath' now.ppd
-          grep '^\*DefaultPageSize: A4' now.ppd
-          grep '^\*DefaultHPDensity: 5' now.ppd
-          lpoptions -p hpjbig_old -l | grep -i 'pagesize.*\*A4'
-          lpstat -l -p hpjbig_old | head -5
-          sudo lpadmin -x hpjbig_old
-
-      - name: Firmware helper (downloads Apple's signed HP package)
-        if: matrix.os == 'macos-15'
-        run: |
-          # The installer's background job fetches it; a copy run by hand
-          # waits for that one, then finds the firmware already there.
-          sudo /Library/Printers/hpjbig/bin/hpjbig-get-firmware
-          cat /Library/Logs/hpjbig-get-firmware.log || true
-          grep -q 'installed /Library/Printers/hpjbig/firmware/sihpP1005.dl' /Library/Logs/hpjbig-get-firmware.log
-          ls -l /Library/Printers/hpjbig/firmware
-          for f in sihpP1005.dl sihpP1006.dl sihpP1505.dl; do
-            test "$(head -c 2 /Library/Printers/hpjbig/firmware/$f | xxd -p)" = beef
-          done
-          # No printer is attached here: a scan should find nothing and exit 0.
-          sudo /Library/Printers/hpjbig/libexec/hpjbig-firmwared --scan
-          tail -5 /Library/Logs/hpjbig-firmwared.log || true
-
-      - name: Wi-Fi tool on USB (no printer attached)
-        run: |
-          /Library/Printers/hpjbig/bin/hpjbig-wifi list | tee wifi-list.txt || true
-          grep -q 'No HP printer found on USB' wifi-list.txt
-          ! /Library/Printers/hpjbig/bin/hpjbig-wifi status 2> wifi-status.txt
-          grep -q 'no HP printer found on USB' wifi-status.txt
-          # The supply-level filter says the same, without failing a job.
-          ! /Library/Printers/hpjbig/filter/commandtohpjbig --report usb:// 2> levels.txt
-          cat levels.txt
-          grep -q 'no HP printer found on USB' levels.txt
-          printf '#CUPS-COMMAND\nReportLevels\n' | DEVICE_URI=usb://HP/x \
-            /Library/Printers/hpjbig/filter/commandtohpjbig 1 me t 1 ""
-
-      - name: Uninstall
-        run: |
-          sudo /Library/Printers/hpjbig/bin/hpjbig-uninstall
-          test ! -e /Library/Printers/hpjbig
-          ! ls /Library/Printers/PPDs/Contents/Resources/hpjbig-* 2>/dev/null
-
-      - name: Upload installer
-        if: matrix.os == 'macos-15'
-        uses: actions/upload-artifact@v4
-        with:
-          name: hpjbig-installer
-          path: dist/*.pkg
-
-      - name: Upload test output
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-output-${{ matrix.os }}
-          path: |
-            build/test-out/*.log
-            build/test-out/*.txt
-            build/queue-out/*.txt
-
-  swift:
-    # The Swift version of the programs, checked byte for byte against the
-    # C version (the reference) for every printer file.
-    if: ${{ !github.event.repository.private }}
-    needs: plan
-    env:
-      BUILD_NUMBER: ${{ needs.plan.outputs.release != 'true' && github.run_number || '' }}
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Tools
-        run: |
-          sw_vers
-          swift --version
-      - name: Build the C version (the reference)
-        run: make all decoders
-      - name: Build the Swift version
-        run: swift build -c release 2>&1 | tee swift-build.log
-      - name: Swift unit tests
-        run: swift test
-      - name: Compare Swift with C
-        timeout-minutes: 40
-        run: ./tests/swift-vs-c.sh
-      - name: Universal build (Apple silicon and Intel)
-        run: |
-          swift build -c release --arch arm64 --arch x86_64
-          bin=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)
-          for f in rastertohpjbig commandtohpjbig hpjbig-wifi hpjbig-firmwared hpjbig-utility; do
-            echo "$f: $(lipo -archs "$bin/$f")"
-          done
+    uses: ./.github/workflows/mac.yml
+    with:
+      os: ${{ matrix.os }}
+      build-number: ${{ needs.plan.outputs.release != 'true' && format('{0}', github.run_number) || '' }}
+      upload-installer: ${{ matrix.os == 'macos-15' }}
+      firmware: ${{ matrix.os == 'macos-15' }}
 
   hp-oracle:
     # Conformance against HP's original Intel drivers, run natively on an
@@ -343,7 +146,7 @@ jobs:
   # when there is one.
   release:
     if: ${{ needs.plan.outputs.release == 'true' && !github.event.repository.private }}
-    needs: [plan, build-test, swift]
+    needs: [plan, build-test]
     runs-on: ubuntu-latest
     concurrency: release
     permissions:

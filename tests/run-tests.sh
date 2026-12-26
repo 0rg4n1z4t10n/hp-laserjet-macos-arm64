@@ -84,6 +84,26 @@ else
     echo "== golden tests skipped (set FOO2ZJS_DIR to a built foo2zjs checkout)"
 fi
 
+# ------------------------------------------------------- mixed page sizes
+# A job with a Letter page then an A4 page: foo2zjs and foo2xqx take one
+# size per run, so the filter starts a run for each size.  Both pages must
+# come out, each with its own paper code.
+echo "== a job with pages of two sizes"
+{ $PY tests/make-pattern.py 5100 6600 1; $PY tests/make-pattern.py 4958 7016 1; } > "$OUT/mixed.pbm"
+"$B/pbmtoraster" 600 600 0 0 - < "$OUT/mixed.pbm" > "$OUT/mixed.ras" 2>/dev/null
+for p in zjs xqx; do
+    HPJBIG_ASSUME_FIRMWARE=1 "$FILTER" 1 test test 1 "hpjbig-protocol=$p" "$OUT/mixed.ras" \
+        > "$OUT/mixed.$p" 2> "$OUT/mixed.$p.log" || { fail "mixed sizes $p: filter failed"; cat "$OUT/mixed.$p.log"; continue; }
+    dec=zjsdecode; [ $p = xqx ] && dec=xqxdecode
+    "$B/$dec" < "$OUT/mixed.$p" > "$OUT/mixed.$p.txt" 2>&1 || true
+    codes=$(grep -oE "DMPAPER, [0-9]+" "$OUT/mixed.$p.txt" | grep -oE "[0-9]+$" | tr '\n' ' ')
+    if [ "$codes" = "1 9 " ]; then
+        pass "mixed sizes $p: a Letter page, then an A4 page"
+    else
+        fail "mixed sizes $p: paper codes '$codes', expected '1 9'"
+    fi
+done
+
 # ------------------------------------------------------------ filter chain
 if ! command -v cupsfilter >/dev/null; then
     echo "== cupsfilter not found; skipping filter chain tests"

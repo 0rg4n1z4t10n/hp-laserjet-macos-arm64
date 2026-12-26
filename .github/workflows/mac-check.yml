@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# One Mac run for a branch, started on purpose by changing
+# .github/mac-check.txt: the Linux checks first, then the Mac build, tests,
+# installer and a real CUPS queue on one macOS version.
+name: mac-check
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths: [.github/mac-check.txt]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    uses: ./.github/workflows/linux.yml
+  mac:
+    needs: linux
+    uses: ./.github/workflows/mac.yml
+    with:
+      os: macos-26
+      build-number: ${{ format('{0}', github.run_number) }}
+      upload-installer: true
+      firmware: true
